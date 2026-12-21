@@ -4,6 +4,8 @@ import cors from "cors";
 import http from "http";
 import { initDb } from "./db.js";
 import authRoutes from "./routes/auth.js";
+import matchesRoutes from "./routes/matches.js";
+import { startDemoSimulator } from "./cricket/simulator.js";
 
 const app = express();
 app.use(cors());
@@ -14,8 +16,9 @@ app.get("/api/health", (_req, res) => {
   res.json({ status: "ok" });
 });
 
-// Auth routes
+// Routes
 app.use("/api/auth", authRoutes);
+app.use("/api/matches", matchesRoutes);
 
 const PORT = Number(process.env.PORT || 4000);
 const server = http.createServer(app);
@@ -24,6 +27,7 @@ async function start() {
   await initDb();
   server.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    startDemoSimulator(2500);
   });
 }
 
