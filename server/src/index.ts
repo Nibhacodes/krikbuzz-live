@@ -1,0 +1,33 @@
+import "dotenv/config";
+import express from "express";
+import cors from "cors";
+import http from "http";
+import { initDb } from "./db.js";
+import authRoutes from "./routes/auth.js";
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+// Required Contract: GET /api/health -> { "status": "ok" }
+app.get("/api/health", (_req, res) => {
+  res.json({ status: "ok" });
+});
+
+// Auth routes
+app.use("/api/auth", authRoutes);
+
+const PORT = Number(process.env.PORT || 4000);
+const server = http.createServer(app);
+
+async function start() {
+  await initDb();
+  server.listen(PORT, () => {
+    console.log(`Server running on http://localhost:${PORT}`);
+  });
+}
+
+start().catch((err) => {
+  console.error("Failed to start server:", err);
+  process.exit(1);
+});
