@@ -6,6 +6,7 @@ import { initDb } from "./db.js";
 import authRoutes from "./routes/auth.js";
 import matchesRoutes from "./routes/matches.js";
 import predictionsRoutes, { scoreOverPredictions } from "./routes/predictions.js";
+import chatRoutes from "./routes/chat.js";
 import { registerSimulatorHooks, startDemoSimulator } from "./cricket/simulator.js";
 import { setupWebSocketHub, broadcastBall } from "./ws/hub.js";
 
@@ -22,6 +23,7 @@ app.get("/api/health", (_req, res) => {
 app.use("/api/auth", authRoutes);
 app.use("/api/matches", matchesRoutes);
 app.use("/api/matches", predictionsRoutes);
+app.use("/api/matches", chatRoutes);
 
 const PORT = Number(process.env.PORT || 4000);
 const server = http.createServer(app);
@@ -29,10 +31,8 @@ const server = http.createServer(app);
 async function start() {
   await initDb();
 
-  // Attach native WebSocket server on the SAME port
   setupWebSocketHub(server);
 
-  // Hooks: ball -> WS fan-out, over complete -> auto-score predictions & push leaderboard
   registerSimulatorHooks({
     onBall: (ball, snapshot) => {
       broadcastBall(ball, snapshot);
