@@ -31,12 +31,17 @@ interface ClientState {
   ws: WebSocket;
   matchId: string;
   isReady: boolean;
-  buffer: Array<Record<string, unknown>>;
+  buffer: Array<{ payload: Record<string, unknown>; raw: string }>;
   lastSentSeq: number;
 }
 
 const rooms = new Map<string, Set<ClientState>>();
 const aliveMap = new WeakMap<WebSocket, boolean>();
+
+// In-memory hot caches prevent a DB "thundering herd" when 50+ fans connect at once!
+const snapshotCache = new Map<string, MatchSnapshot>();
+const recentBallsCache = new Map<string, BallRow[]>();
+const MAX_CACHED_BALLS = 100;
 
 let wss: WebSocketServer | null = null;
 
@@ -66,9 +71,9 @@ function formatBallMessage(
   };
 }
 
-function safeSend(ws: WebSocket, payload: Record<string, unknown>) {
+function safeSendRaw(ws: WebSocket, raw: string) {
   if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(payload));
+    ws.send(raw);
   }
 }
 
@@ -81,15 +86,35 @@ function removeClient(client: ClientState) {
   }
 }
 
+function updateRecentBallCache(ball: BallRow) {
+  const list = recentBallsCache.get(ball.match_id) || [];
+  if (list.length > 0 && list[list.length - 1].seq >= ball.seq) return;
+  list.push(ball);
+  if (list.length > MAX_CACHED_BALLS) {
+    list.splice(0, list.length - MAX_CACHED_BALLS);
+  }
+  recentBallsCache.set(ball.match_id, list);
+}
+
 export function broadcastToMatch(matchId: string, payload: Record<string, unknown>) {
+  // Update cached commentary text in RAM so fresh viewers see latest commentary too
+  if (payload.type === "commentary" && typeof payload.seq === "number") {
+    const list = recentBallsCache.get(matchId);
+    const hit = list?.find((b) => b.seq === payload.seq);
+    if (hit) hit.commentary = String(payload.commentary || "");
+  }
+
   const room = rooms.get(matchId);
   if (!room || room.size === 0) return;
+
+  // Serialize JSON ONCE for all connected fans (saves CPU during spikes!)
+  const raw = JSON.stringify(payload);
 
   for (const client of room) {
     if (client.ws.readyState !== WebSocket.OPEN) continue;
 
     if (!client.isReady) {
-      client.buffer.push(payload);
+      client.buffer.push({ payload, raw });
       continue;
     }
 
@@ -98,11 +123,14 @@ export function broadcastToMatch(matchId: string, payload: Record<string, unknow
       client.lastSentSeq = payload.seq;
     }
 
-    safeSend(client.ws, payload);
+    safeSendRaw(client.ws, raw);
   }
 }
 
 export function broadcastBall(ball: BallRow, snapshot: MatchSnapshot) {
+  snapshotCache.set(ball.match_id, snapshot);
+  updateRecentBallCache(ball);
+
   const message = formatBallMessage(ball, snapshot.scoreboard);
   broadcastToMatch(ball.match_id, message as unknown as Record<string, unknown>);
 }
@@ -148,31 +176,51 @@ export function setupWebSocketHub(server: http.Server) {
     ws.on("error", () => removeClient(client));
 
     try {
-      const snapshot = await getMatchSnapshot(matchId);
+      // 1. Hot snapshot from RAM (0 DB queries during 50-client bursts!)
+      let snapshot = snapshotCache.get(matchId) || null;
       if (!snapshot) {
-        safeSend(ws, { type: "error", message: `Match '${matchId}' not found` });
+        snapshot = await getMatchSnapshot(matchId);
+        if (snapshot) snapshotCache.set(matchId, snapshot);
+      }
+
+      if (!snapshot) {
+        safeSendRaw(ws, JSON.stringify({ type: "error", message: `Match '${matchId}' not found` }));
         ws.close(1008, "Match not found");
         return;
       }
 
       if (ws.readyState !== WebSocket.OPEN) return;
 
-      safeSend(ws, {
-        type: "snapshot",
-        matchId,
-        lastSeq: snapshot.lastSeq,
-        scoreboard: snapshot.scoreboard,
-      });
+      safeSendRaw(
+        ws,
+        JSON.stringify({
+          type: "snapshot",
+          matchId,
+          lastSeq: snapshot.lastSeq,
+          scoreboard: snapshot.scoreboard,
+        })
+      );
 
+      // 2. Replay missed balls from RAM ring buffer when possible, else Postgres
       let replayBalls: BallRow[] = [];
+      const cached = recentBallsCache.get(matchId) || [];
+
       if (hasSince) {
-        const res = await pool.query(
-          `SELECT * FROM balls
-           WHERE match_id = $1 AND seq > $2
-           ORDER BY seq ASC`,
-          [matchId, since]
-        );
-        replayBalls = res.rows as BallRow[];
+        if (cached.length > 0 && since >= cached[0].seq - 1) {
+          replayBalls = cached.filter((b) => b.seq > since);
+        } else {
+          const res = await pool.query(
+            `SELECT * FROM balls
+             WHERE match_id = $1 AND seq > $2
+             ORDER BY seq ASC`,
+            [matchId, since]
+          );
+          replayBalls = res.rows as BallRow[];
+        }
+      } else if (cached.length > 0) {
+        replayBalls = cached
+          .filter((b) => b.cycle === snapshot!.match.cycle)
+          .slice(-20);
       } else {
         const res = await pool.query(
           `SELECT * FROM (
@@ -188,25 +236,26 @@ export function setupWebSocketHub(server: http.Server) {
       }
 
       for (const ball of replayBalls) {
-        if (ball.seq <= client.lastSentSeq && hasSince) continue;
+        if (hasSince && ball.seq <= client.lastSentSeq) continue;
         client.lastSentSeq = Math.max(client.lastSentSeq, ball.seq);
-        safeSend(ws, formatBallMessage(ball) as unknown as Record<string, unknown>);
+        safeSendRaw(ws, JSON.stringify(formatBallMessage(ball)));
       }
 
+      // 3. Flush buffered live messages in order (deduplicated!)
       const queued = client.buffer;
       client.buffer = [];
-      for (const payload of queued) {
-        if (payload.type === "ball" && typeof payload.seq === "number") {
-          if (payload.seq <= client.lastSentSeq) continue;
-          client.lastSentSeq = payload.seq;
+      for (const item of queued) {
+        if (item.payload.type === "ball" && typeof item.payload.seq === "number") {
+          if (item.payload.seq <= client.lastSentSeq) continue;
+          client.lastSentSeq = item.payload.seq;
         }
-        safeSend(ws, payload);
+        safeSendRaw(ws, item.raw);
       }
 
       client.isReady = true;
     } catch (err) {
       console.error("WS connection setup error:", err);
-      safeSend(ws, { type: "error", message: "Failed to initialize match stream" });
+      safeSendRaw(ws, JSON.stringify({ type: "error", message: "Failed to initialize match stream" }));
       removeClient(client);
       ws.close(1011, "Internal error");
     }
