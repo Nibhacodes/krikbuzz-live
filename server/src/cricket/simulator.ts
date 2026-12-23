@@ -239,6 +239,11 @@ const bowler = specialistBowlers[(overNum - 1) % specialistBowlers.length];
         );
       } else {
         await pool.query(`UPDATE matches SET status = 'completed' WHERE id = $1`, [matchId]);
+        // Keep Neon DB lean through Jan 31: keep latest 2 cycles (MAX(seq) stays monotonic!)
+        await pool.query(
+          `DELETE FROM balls WHERE match_id = $1 AND cycle < $2`,
+          [matchId, cycle - 1]
+        );
       }
     }
 
