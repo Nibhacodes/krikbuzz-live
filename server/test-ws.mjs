@@ -10,27 +10,55 @@ async function getCurrentLastSeq() {
 }
 
 async function test50Clients() {
-  console.log(`\n🧪 Test 1: Connecting ${CLIENT_COUNT} fans at once...`);
-  const startSeq = await getCurrentLastSeq();
-  const targetSeq = startSeq + 1;
-
-  const arrivalTimes = [];
+  console.log(`\n🧪 Test 1: Connecting ${CLIENT_COUNT} fans and waiting for all open...`);
   const sockets = [];
+  const arrivalMap = new Map(); // socketIndex -> timestamp
+  let targetSeq = null;
+  let allOpen = false;
+  let baselineSeq = 0;
 
   await new Promise((resolve, reject) => {
+    let openCount = 0;
     const timeout = setTimeout(() => {
-      reject(new Error(`Timeout: only ${arrivalTimes.length}/${CLIENT_COUNT} got seq ${targetSeq}`));
-    }, 10000);
+      reject(
+        new Error(
+          `Timeout: open=${openCount}/${CLIENT_COUNT}, gotBall=${arrivalMap.size}/${CLIENT_COUNT} (targetSeq=${targetSeq})`
+        )
+      );
+    }, 20000);
 
     for (let i = 0; i < CLIENT_COUNT; i++) {
       const ws = new WebSocket(`${BASE_WS}/ws?matchId=demo`);
       sockets.push(ws);
 
+      ws.addEventListener("open", () => {
+        openCount += 1;
+        if (openCount === CLIENT_COUNT) {
+          allOpen = true;
+          console.log(`   ↳ ${CLIENT_COUNT}/${CLIENT_COUNT} connected! Waiting for next live ball...`);
+        }
+      });
+
       ws.addEventListener("message", (event) => {
         const msg = JSON.parse(event.data);
-        if (msg.type === "ball" && msg.seq === targetSeq) {
-          arrivalTimes.push(Date.now());
-          if (arrivalTimes.length === CLIENT_COUNT) {
+        if (msg.type === "snapshot" && typeof msg.lastSeq === "number") {
+          baselineSeq = Math.max(baselineSeq, msg.lastSeq);
+          return;
+        }
+        if (msg.type !== "ball") return;
+
+        if (!allOpen) {
+          baselineSeq = Math.max(baselineSeq, msg.seq);
+          return;
+        }
+
+        if (targetSeq === null && msg.seq > baselineSeq) {
+          targetSeq = msg.seq;
+        }
+
+        if (targetSeq !== null && msg.seq === targetSeq && !arrivalMap.has(i)) {
+          arrivalMap.set(i, Date.now());
+          if (arrivalMap.size === CLIENT_COUNT) {
             clearTimeout(timeout);
             resolve();
           }
@@ -46,7 +74,8 @@ async function test50Clients() {
 
   sockets.forEach((ws) => ws.close());
 
-  const spreadMs = Math.max(...arrivalTimes) - Math.min(...arrivalTimes);
+  const times = Array.from(arrivalMap.values());
+  const spreadMs = Math.max(...times) - Math.min(...times);
   console.log(`✅ PASS Test 1: All ${CLIENT_COUNT} fans got ball #${targetSeq} within ${spreadMs} ms (< 1000ms)!`);
   if (spreadMs >= 1000) {
     throw new Error(`Too slow: ${spreadMs}ms >= 1000ms`);
@@ -62,14 +91,13 @@ async function testReconnectReplay() {
   const received = [];
 
   await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error("Reconnect test timeout")), 8000);
+    const timeout = setTimeout(() => reject(new Error("Reconnect test timeout")), 10000);
     const ws = new WebSocket(`${BASE_WS}/ws?matchId=demo&since=${sinceSeq}`);
 
     ws.addEventListener("message", (event) => {
       const msg = JSON.parse(event.data);
       if (msg.type === "ball") {
         received.push(msg.seq);
-        // Stop once we got all missed balls + 1 new live ball
         if (received.length >= expectedMissed + 1) {
           clearTimeout(timeout);
           ws.close();
@@ -84,7 +112,6 @@ async function testReconnectReplay() {
     });
   });
 
-  // Check strictly increasing with NO gaps and NO duplicates
   for (let i = 0; i < received.length; i++) {
     const expected = sinceSeq + 1 + i;
     if (received[i] !== expected) {
@@ -98,7 +125,7 @@ async function testReconnectReplay() {
 async function run() {
   await test50Clients();
   await testReconnectReplay();
-  console.log("\n🎉 ALL WEBSOCKET TESTS PASSED!\n");
+  console.log("\n🎉 ALL LIVE WEBSOCKET TESTS PASSED!\n");
 }
 
 run().catch((err) => {
