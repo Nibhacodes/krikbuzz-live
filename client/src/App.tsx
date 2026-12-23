@@ -118,6 +118,14 @@ export default function App() {
   const lastSeqRef = useRef(0);
   const snapshotRef = useRef<MatchSnapshot | null>(null);
   const ballsRef = useRef<BallItem[]>([]);
+  const tabRef = useRef<TabId>("feed");
+
+useEffect(() => {
+  tabRef.current = tab;
+  if (tab === "scorecard") {
+    void refreshSnapshot();
+  }
+}, [tab]);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -310,7 +318,7 @@ export default function App() {
             if (msg.scoreboard) {
               triggerFlash(incoming);
               // Refresh full scorecard tables periodically or on wickets/over ends
-              if (incoming.isWicket || incoming.ballInOver === 6) {
+              if (incoming.isWicket || incoming.ballInOver === 6 || tabRef.current === "scorecard") {
                 void refreshSnapshot();
               }
             }

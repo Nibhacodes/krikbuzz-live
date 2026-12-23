@@ -159,7 +159,8 @@ export async function simulateNextBall(
     const bowlers = getPlayers(bowlingTeam, innings === 1 ? "B" : "A");
 
     const batsman = batters[wicketsBefore % batters.length];
-    const bowler = bowlers[(overNum - 1) % bowlers.length];
+    const specialistBowlers = [...bowlers].reverse();
+const bowler = specialistBowlers[(overNum - 1) % specialistBowlers.length];
 
     const delivery = generateDelivery(override);
 
