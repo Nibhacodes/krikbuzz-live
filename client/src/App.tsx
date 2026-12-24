@@ -43,6 +43,8 @@ import type {
 } from "./types";
 
 type TabId = "feed" | "predict" | "chat" | "ask" | "scorecard";
+type MainTab = "feed" | "scorecard";
+type SideTab = "ask" | "predict" | "chat";
 type ConnStatus = "connecting" | "live" | "reconnecting" | "offline";
 
 const MATCH_ID = "demo";
@@ -63,11 +65,23 @@ function getChipInfo(ball: BallItem): { label: string; cls: string } {
 }
 
 function formatBallOver(ball: BallItem): string {
+  if (!ball.isLegal) {
+    return `${ball.over - 1}.${ball.ballInOver - 1} (${ball.extraType?.toUpperCase() || "EX"})`;
+  }
+  if (ball.ballInOver === 6) {
+    return `${ball.over}.0`;
+  }
   return `${ball.over - 1}.${ball.ballInOver}`;
 }
 
 export default function App() {
-  const [tab, setTab] = useState<TabId>("feed");
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia("(min-width: 920px)").matches : false
+  );
+  const [mobileTab, setMobileTab] = useState<TabId>("feed");
+  const [mainTab, setMainTab] = useState<MainTab>("feed");
+  const [sideTab, setSideTab] = useState<SideTab>("ask");
+
   const [connStatus, setConnStatus] = useState<ConnStatus>(
     navigator.onLine ? "connecting" : "offline"
   );
@@ -118,15 +132,15 @@ export default function App() {
   const lastSeqRef = useRef(0);
   const snapshotRef = useRef<MatchSnapshot | null>(null);
   const ballsRef = useRef<BallItem[]>([]);
-  const tabRef = useRef<TabId>("feed");
-
-useEffect(() => {
-  tabRef.current = tab;
-  if (tab === "scorecard") {
-    void refreshSnapshot();
-  }
-}, [tab]);
+  const scorecardOpenRef = useRef(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 920px)");
+    const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, []);
 
   useEffect(() => {
     notifyRef.current = notifyWickets;
@@ -140,7 +154,14 @@ useEffect(() => {
     ballsRef.current = balls;
   }, [balls]);
 
-  // Show temporary 4 / 6 / Wicket banner
+  useEffect(() => {
+    const isOpen = isDesktop ? mainTab === "scorecard" : mobileTab === "scorecard";
+    scorecardOpenRef.current = isOpen;
+    if (isOpen) {
+      void refreshSnapshot();
+    }
+  }, [isDesktop, mainTab, mobileTab]);
+
   function triggerFlash(ball: BallItem) {
     if (ball.isWicket) {
       setFlash({ text: `WICKET! ${ball.batsman} out (${ball.wicketType || "out"})`, cls: "wicket" });
@@ -166,7 +187,7 @@ useEffect(() => {
         return;
       }
     } catch {
-      // Fallback to basic Notification API
+      // Fallback
     }
     new Notification(title, { body, icon: "/icon.svg" });
   }
@@ -185,7 +206,7 @@ useEffect(() => {
       setNotifyWickets(true);
       setErrorMsg(null);
     } else {
-      setErrorMsg("Notification permission was denied. Allow it in browser settings.");
+      setErrorMsg("Notification permission blocked — allow it from the browser lock icon if needed.");
     }
   }
 
@@ -197,7 +218,7 @@ useEffect(() => {
       setIsOfflineCache(false);
       saveOfflineSnapshot(snap, ballsRef.current);
     } catch {
-      // Keep existing/offline state cleanly
+      // Keep cached state safely
     }
   }
 
@@ -212,11 +233,11 @@ useEffect(() => {
       );
       setMyPredictions(res.predictions);
     } catch {
-      // Ignore if token expired
+      // Ignore expired token
     }
   }
 
-  // Initial data load + Offline hydration
+  // Initial load + Offline hydration
   useEffect(() => {
     const cached = loadOfflineSnapshot();
     if (!navigator.onLine && cached.snapshot) {
@@ -290,10 +311,7 @@ useEffect(() => {
 
           if (msg.type === "snapshot" && msg.scoreboard) {
             setScoreboard(msg.scoreboard);
-            if (typeof msg.lastSeq === "number" && lastSeqRef.current === 0) {
-              // Keep lastSeqRef updated when balls arrive
-              setIsOfflineCache(false);
-            }
+            setIsOfflineCache(false);
           } else if (msg.type === "ball") {
             const incoming = normalizeBall(msg);
             if (incoming.seq > lastSeqRef.current) {
@@ -317,8 +335,7 @@ useEffect(() => {
 
             if (msg.scoreboard) {
               triggerFlash(incoming);
-              // Refresh full scorecard tables periodically or on wickets/over ends
-              if (incoming.isWicket || incoming.ballInOver === 6 || tabRef.current === "scorecard") {
+              if (incoming.isWicket || incoming.ballInOver === 6 || scorecardOpenRef.current) {
                 void refreshSnapshot();
               }
             }
@@ -383,12 +400,13 @@ useEffect(() => {
   }, []);
 
   useEffect(() => {
-    if (tab === "chat") {
+    const chatOpen = isDesktop ? sideTab === "chat" : mobileTab === "chat";
+    if (chatOpen) {
       chatEndRef.current?.scrollIntoView({ behavior: "smooth" });
     }
-  }, [chatMessages, tab]);
+  }, [chatMessages, isDesktop, sideTab, mobileTab]);
 
-  // Compute next unlocked over for prediction
+  // Predictions math
   const currentInnings = scoreboard?.innings ?? 1;
   const completedOvers = scoreboard ? Math.floor(scoreboard.legalBalls / 6) : 0;
   const currentOverStarted = scoreboard ? scoreboard.legalBalls % 6 > 0 : false;
@@ -448,7 +466,7 @@ useEffect(() => {
       });
       setPredFeedback({
         type: "success",
-        text: `Locked in "${bucket}" for Innings ${currentInnings}, Over ${nextPredictOver}!`,
+        text: `Locked "${bucket}" for Innings ${currentInnings}, Over ${nextPredictOver}!`,
       });
       await refreshMyPredictions();
     } catch (err) {
@@ -512,7 +530,6 @@ useEffect(() => {
     }
   }
 
-  // Bonus: Voice "Ask the match" using browser SpeechRecognition API
   function toggleVoiceAsk() {
     if (listening && recognitionRef.current) {
       recognitionRef.current.stop();
@@ -554,10 +571,424 @@ useEffect(() => {
     (b) => !scoreboard || b.cycle === scoreboard.cycle
   );
   const lastSixChips = latestCycleBalls.slice(0, 6).reverse();
+ const totalMatchBalls = (scoreboard?.oversLimit ?? 5) * 6;
+const runsNeeded =
+  scoreboard?.target !== null && scoreboard?.target !== undefined
+    ? Math.max(0, scoreboard.target - scoreboard.runs)
+    : null;
+const ballsRemaining = scoreboard ? Math.max(0, totalMatchBalls - scoreboard.legalBalls) : 0;
+const reqRunRate =
+  runsNeeded !== null && ballsRemaining > 0
+    ? (runsNeeded / (ballsRemaining / 6)).toFixed(2)
+    : "0.00";
+
+  // Reusable Panel Renderers (mounted ONLY once via isDesktop!)
+  const renderFeed = () => (
+    <>
+      {summaries.length > 0 && (
+        <section className="card summary-card" aria-label="AI Innings Summary">
+          <div className="card-title">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Sparkles size={15} color="#059669" aria-hidden="true" />
+              Innings Summary — {summaries[0].battingTeam}
+            </span>
+            <span>
+              {summaries[0].score} ({summaries[0].overs})
+            </span>
+          </div>
+          <ul className="summary-list">
+            {summaries[0].highlights.map((h, i) => (
+              <li key={i}>{h}</li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="card" aria-label="Ball by ball commentary">
+        <div className="card-title">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Radio size={15} color="#059669" aria-hidden="true" /> Live Commentary
+          </span>
+          <span className="ball-seq">{balls.length} balls</span>
+        </div>
+
+        {balls.length === 0 ? (
+          <div className="empty-state">Waiting for live deliveries from the match simulator...</div>
+        ) : (
+          <div className="feed-list">
+            {balls.map((ball) => {
+              const chip = getChipInfo(ball);
+              return (
+                <article key={ball.seq} className="ball-row">
+                  <span className={`ball-chip ${chip.cls}`}>{chip.label}</span>
+                  <div className="ball-body">
+                    <div className="ball-head">
+                      <span>
+                        {formatBallOver(ball)} · {ball.bowler} to {ball.batsman}
+                      </span>
+                      <span className="ball-seq">#{ball.seq}</span>
+                    </div>
+                    <p className="ball-commentary">
+                      {ball.commentary ||
+                      (ball.isWicket
+                        ? `WICKET! ${ball.bowler} removes ${ball.batsman}.`
+                        : ball.extraType
+                        ? `Extra delivery (${ball.extraType.toUpperCase()}) by ${ball.bowler}.`
+                        : `${ball.batsman} scores ${ball.runs} run${ball.runs !== 1 ? "s" : ""} off ${ball.bowler}.`)}
+                    </p>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+    </>
+  );
+
+  const renderScorecard = () =>
+    snapshot ? (
+      <>
+        {[snapshot.innings1, snapshot.innings2]
+          .filter((inn) => inn.legalBalls > 0 || inn.runs > 0 || inn.innings === 1)
+          .map((inn: InningsSummary) => {
+            const overEntries = Object.entries(inn.overTotals)
+              .map(([ov, runs]) => ({ ov: Number(ov), runs: Number(runs) }))
+              .sort((a, b) => a.ov - b.ov);
+            const maxOverRuns = Math.max(12, ...overEntries.map((o) => o.runs));
+
+            return (
+              <section key={inn.innings} className="card" aria-label={`Innings ${inn.innings} scorecard`}>
+                <div className="card-title">
+                  <span>
+                    {inn.battingTeam} <span className="ball-seq">(Inn {inn.innings})</span>
+                  </span>
+                  <span>
+                    {inn.runs}/{inn.wickets} ({inn.overs})
+                  </span>
+                </div>
+
+                {overEntries.length > 0 && (
+                  <div className="manhattan-wrap" aria-label="Runs per over chart">
+                    <div className="manhattan-head">
+                      <span>Runs Per Over</span>
+                      <span className="manhattan-legend">
+                        <span style={{ color: "#0284c7" }}>● 0-5</span>
+                        <span style={{ color: "#059669" }}>● 6-10</span>
+                        <span style={{ color: "#7c3aed" }}>● 11+</span>
+                      </span>
+                    </div>
+                    <div className="manhattan-bars">
+                      {overEntries.map((o) => {
+                        const cls = o.runs <= 5 ? "low" : o.runs <= 10 ? "mid" : "high";
+                        const pct = Math.max(10, Math.round((o.runs / maxOverRuns) * 100));
+                        return (
+                          <div key={o.ov} className="manhattan-col" title={`Over ${o.ov}: ${o.runs} runs`}>
+                            <span className="manhattan-val">{o.runs}</span>
+                            <div className={`manhattan-bar ${cls}`} style={{ height: `${pct}%` }} />
+                          </div>
+                        );
+                      })}
+                    </div>
+                    <div className="manhattan-labels">
+                      {overEntries.map((o) => (
+                        <span key={o.ov}>Ov {o.ov}</span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Batter</th>
+                        <th className="num">R</th>
+                        <th className="num">B</th>
+                        <th className="num">4s</th>
+                        <th className="num">6s</th>
+                        <th className="num">SR</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inn.batters.length === 0 ? (
+                        <tr>
+                          <td colSpan={6} style={{ color: "#64748b" }}>No batting data yet</td>
+                        </tr>
+                      ) : (
+                        inn.batters.map((b) => (
+                          <tr key={b.name}>
+                            <td>
+                              {b.name}
+                              {!b.isOut && <span className="not-out-pill">NOT OUT</span>}
+                            </td>
+                            <td className="num"><strong>{b.runs}</strong></td>
+                            <td className="num">{b.balls}</td>
+                            <td className="num">{b.fours}</td>
+                            <td className="num">{b.sixes}</td>
+                            <td className="num">{b.strikeRate}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="extras-bar">
+                  <span>Extras: <strong>{inn.extras}</strong></span>
+                  <span>
+                    Total: <strong>{inn.runs}/{inn.wickets}</strong> ({inn.overs} ov · RR {inn.runRate.toFixed(2)})
+                  </span>
+                </div>
+
+                <div className="table-wrap">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Bowler</th>
+                        <th className="num">O</th>
+                        <th className="num">R</th>
+                        <th className="num">W</th>
+                        <th className="num">Econ</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inn.bowlers.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} style={{ color: "#64748b" }}>No bowling data yet</td>
+                        </tr>
+                      ) : (
+                        inn.bowlers.map((bw) => (
+                          <tr key={bw.name}>
+                            <td>{bw.name}</td>
+                            <td className="num">{bw.overs}</td>
+                            <td className="num">{bw.runs}</td>
+                            <td className="num"><strong>{bw.wickets}</strong></td>
+                            <td className="num">{bw.economy}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+
+                {inn.fallOfWickets.length > 0 && (
+                  <div className="card-subtitle" style={{ marginBottom: 0 }}>
+                    <strong>Fall of wickets:</strong>{" "}
+                    {inn.fallOfWickets
+                      .map((f) => `${f.score} (${f.batsman}, ${f.over})`)
+                      .join(" · ")}
+                  </div>
+                )}
+              </section>
+            );
+          })}
+      </>
+    ) : (
+      <div className="card empty-state">Scorecard is loading...</div>
+    );
+  const renderPredict = () => (
+    <>
+      <section className="card" aria-label="Over predictions">
+        <div className="card-title">
+          <span>Over {nextPredictOver} Prediction</span>
+          <span className="ball-seq">Inn {currentInnings}</span>
+        </div>
+        <p className="card-subtitle">
+          Exact bucket: <strong>+10 pts</strong> · Adjacent: <strong>+3 pts</strong>. Locks when over starts.
+        </p>
+
+        {predFeedback && (
+          <div className={`banner ${predFeedback.type === "success" ? "success" : "error"}`}>
+            {predFeedback.type === "success" ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+            <span>{predFeedback.text}</span>
+          </div>
+        )}
+
+        {!canPredictThisInnings ? (
+          <div className="empty-state">Final over in progress. Next innings opens shortly!</div>
+        ) : (
+          <div className="bucket-grid">
+            {(["0-5", "6-10", "11+"] as Bucket[]).map((bucket) => (
+              <button
+                key={bucket}
+                type="button"
+                className="bucket-btn"
+                disabled={predBusy || alreadyPredictedNext}
+                onClick={() => void handlePredict(bucket)}
+              >
+                {bucket}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {!user && (
+          <p className="card-subtitle" style={{ marginBottom: 0 }}>
+            Sign in to lock your pick and climb the leaderboard.
+          </p>
+        )}
+
+        {myPredictions.length > 0 && (
+          <div style={{ marginTop: 12 }}>
+            <div className="team-label" style={{ marginBottom: 6 }}>Your Picks</div>
+            {myPredictions.map((p) => (
+              <div key={p.id} className="list-row">
+                <span>
+                  Inn {p.innings} · Ov {p.over} — <strong>{p.bucket}</strong>
+                </span>
+                <span style={{ color: p.scored ? "#059669" : "#d97706", fontWeight: 700 }}>
+                  {p.scored ? `+${p.points} pts` : "Pending"}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      <section className="card" aria-label="Leaderboard">
+        <div className="card-title">
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <Trophy size={15} color="#d97706" aria-hidden="true" /> Leaderboard
+          </span>
+        </div>
+
+        {leaderboard.length === 0 ? (
+          <div className="empty-state">No scored predictions yet. Be first on the board!</div>
+        ) : (
+          leaderboard.map((entry) => (
+            <div key={entry.userId} className="list-row">
+              <span>
+                <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
+                <strong>{entry.name}</strong>
+              </span>
+              <strong style={{ color: "#059669" }}>{entry.points} pts</strong>
+            </div>
+          ))
+        )}
+      </section>
+    </>
+  );
+
+  const renderChat = () => (
+    <section className="card" aria-label="Fan chat">
+      <div className="card-title">
+        <span>Fan Chat</span>
+        <span className="ball-seq">AI moderated · 5/10s</span>
+      </div>
+
+      {chatAlert && (
+        <div className="banner warn" role="alert">
+          <AlertTriangle size={15} aria-hidden="true" />
+          <span>{chatAlert}</span>
+        </div>
+      )}
+
+      <div className="chat-box">
+        {chatMessages.length === 0 ? (
+          <div className="empty-state">Quiet stands so far — drop the first cheer!</div>
+        ) : (
+          chatMessages.map((msg) => (
+            <div key={msg.id} className="chat-msg">
+              <div className="chat-author">{msg.user_name}</div>
+              <div>{msg.text}</div>
+            </div>
+          ))
+        )}
+        <div ref={chatEndRef} />
+      </div>
+
+      <form className="input-row" onSubmit={handleChatSend}>
+        <input
+          type="text"
+          className="text-input"
+          placeholder={user ? "Cheer for your team..." : "Sign in to chat..."}
+          value={chatInput}
+          onChange={(e) => setChatInput(e.target.value)}
+          maxLength={400}
+          aria-label="Chat message"
+        />
+        <button type="submit" className="send-btn" disabled={chatBusy}>
+          <Send size={14} aria-hidden="true" />
+          <span>Send</span>
+        </button>
+      </form>
+    </section>
+  );
+
+  const renderAsk = () => (
+    <section className="card" aria-label="Ask the match AI">
+      <div className="card-title">
+        <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <Sparkles size={15} color="#059669" aria-hidden="true" /> Ask the Match
+        </span>
+        <span className="ball-seq">Grounded AI</span>
+      </div>
+      <p className="card-subtitle">
+        Answers strictly from live DB stats — refuses out-of-scope questions.
+      </p>
+
+      <div className="sample-chips">
+        {SAMPLE_QUESTIONS.map((q) => (
+          <button
+            key={q}
+            type="button"
+            className="chip-btn"
+            onClick={() => void submitQuestion(q)}
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+
+      <form
+        className="input-row"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submitQuestion(askInput);
+        }}
+      >
+        <input
+          type="text"
+          className="text-input"
+          placeholder="Ask stats or tap mic..."
+          value={askInput}
+          onChange={(e) => setAskInput(e.target.value)}
+          maxLength={300}
+          aria-label="Ask a question about the match"
+        />
+        <button
+          type="button"
+          className={`mic-btn ${listening ? "listening" : ""}`}
+          onClick={toggleVoiceAsk}
+          aria-label={listening ? "Stop voice input" : "Ask using voice"}
+          title="Voice Ask"
+        >
+          {listening ? <MicOff size={15} /> : <Mic size={15} />}
+        </button>
+        <button type="submit" className="send-btn" disabled={askBusy}>
+          <Sparkles size={14} aria-hidden="true" />
+          <span>{askBusy ? "..." : "Ask"}</span>
+        </button>
+      </form>
+
+      <div className="chat-box" style={{ marginTop: 12, marginBottom: 0 }}>
+        {askHistory.length === 0 ? (
+          <div className="empty-state">Tap any question chip above or speak with the mic!</div>
+        ) : (
+          askHistory.map((item, idx) => (
+            <div key={idx} className="chat-msg">
+              <div className="chat-author">{item.q}</div>
+              <div style={{ lineHeight: 1.48 }}>{item.a}</div>
+            </div>
+          ))
+        )}
+      </div>
+    </section>
+  );
 
   return (
     <div className="app-shell">
-      {/* Screen-reader live score updates */}
       <div className="sr-only" aria-live="polite">
         {srAnnouncement}
       </div>
@@ -565,8 +996,20 @@ useEffect(() => {
       {/* Top Header */}
       <header className="topbar">
         <div className="brand">
-          <div className="brand-dot" aria-hidden="true">K</div>
+          <div className="brand-dot" aria-hidden="true">
+         <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+           <circle cx="12" cy="12" r="9.2" stroke="#ffffff" strokeWidth="1.9" />
+           <path
+             d="M7.4 5.3c2.8 4.2 2.8 9.2 0 13.4M16.6 5.3c-2.8 4.2-2.8 9.2 0 13.4"
+             stroke="#a7f3d0"
+             strokeWidth="1.8"
+             strokeLinecap="round"
+           />
+           <circle cx="12" cy="12" r="1.9" fill="#ffffff" />
+         </svg>
+       </div>
           <span>Krikbuzz Live</span>
+          <span className="brand-sub">Real-Time AI Match Centre</span>
         </div>
 
         <div className="topbar-actions">
@@ -586,39 +1029,100 @@ useEffect(() => {
             aria-label={notifyWickets ? "Disable wicket notifications" : "Enable wicket notifications"}
             title="Wicket Alerts"
           >
-            {notifyWickets ? <Bell size={14} /> : <BellOff size={14} />}
+            {notifyWickets ? <Bell size={15} /> : <BellOff size={15} />}
           </button>
 
           {user ? (
-            <button type="button" className="auth-btn" onClick={handleLogout} aria-label="Log out">
-              <LogOut size={14} />
-              <span>{user.name.split(" ")[0]}</span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="auth-btn primary"
-              onClick={() => setShowAuthModal(true)}
-            >
-              <LogIn size={14} />
-              <span>Sign In</span>
-            </button>
-          )}
+         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+           <span
+             className="status-pill"
+             style={{
+               textTransform: "none",
+               letterSpacing: 0,
+               padding: "4px 11px 4px 5px",
+               fontSize: "0.78rem",
+               color: "#0f172a",
+             }}
+           >
+             <span
+               style={{
+                 width: 22,
+                 height: 22,
+                 borderRadius: "999px",
+                 background: "linear-gradient(135deg, #10b981, #047857)",
+                 color: "#fff",
+                 display: "inline-grid",
+                 placeItems: "center",
+                 fontSize: "0.7rem",
+                 fontWeight: 800,
+               }}
+             >
+               {user.name.charAt(0).toUpperCase()}
+             </span>
+             <span>{user.name.split(" ")[0]}</span>
+           </span>
+           <button
+             type="button"
+             className="icon-btn"
+             onClick={handleLogout}
+             aria-label="Log out"
+             title="Log out"
+           >
+             <LogOut size={14} />
+           </button>
+         </div>
+       ) : (
+         <>
+           <button
+             type="button"
+             className="auth-btn"
+             onClick={() => {
+               setAuthMode("login");
+               setAuthError(null);
+               setShowAuthModal(true);
+             }}
+           >
+             <LogIn size={14} />
+             <span>Log In</span>
+           </button>
+           <button
+             type="button"
+             className="auth-btn primary"
+             onClick={() => {
+               setAuthMode("signup");
+               setAuthError(null);
+               setShowAuthModal(true);
+             }}
+           >
+             <span>Sign Up</span>
+           </button>
+         </>
+       )}
         </div>
       </header>
 
-      {/* Offline / Error Banners */}
+      {/* Banners */}
       {isOfflineCache && (
         <div className="banner warn" role="status">
-          <WifiOff size={16} aria-hidden="true" />
+          <WifiOff size={15} aria-hidden="true" />
           <span>Offline mode — showing last cached scorecard. Live updates resume automatically.</span>
         </div>
       )}
 
       {errorMsg && (
-        <div className="banner error" role="alert">
-          <AlertTriangle size={16} aria-hidden="true" />
-          <span>{errorMsg}</span>
+        <div className="banner error" role="alert" style={{ justifyContent: "space-between" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{errorMsg}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setErrorMsg(null)}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 
@@ -628,460 +1132,198 @@ useEffect(() => {
         </div>
       )}
 
-      {/* Sticky Hero Live Scoreboard */}
+      {/* Sleek Horizontal Emerald Score Banner */}
       <section className="hero-card" aria-label="Live Scoreboard">
-        <div className="match-meta">
-          <span>{snapshot?.match.title || "India AI Premier League - Live Demo"}</span>
-          <span>
-            Innings {scoreboard?.innings ?? 1} · {scoreboard?.oversLimit ?? 5} Ov · Cycle #{scoreboard?.cycle ?? 1}
-          </span>
-        </div>
-
-        <div className="score-row">
+        <div className="hero-layout">
           <div>
-            <div className="team-label">{scoreboard?.battingTeam || "Loading match..."}</div>
-            <div className="big-score">
-              {scoreboard ? `${scoreboard.runs}/${scoreboard.wickets}` : "--/-"}
-              <span className="big-overs">({scoreboard?.overs ?? "0.0"} ov)</span>
+            <div className="match-meta">
+              <span>{snapshot?.match.title || "India AI Premier League"}</span>
+              <span className="meta-pill">
+                Inn {scoreboard?.innings ?? 1} · {scoreboard?.oversLimit ?? 5} Ov
+              </span>
+            </div>
+            <div className="score-row">
+              <div>
+                <div className="team-label">{scoreboard?.battingTeam || "Loading match..."}</div>
+                <div className="big-score">
+                  {scoreboard ? `${scoreboard.runs}/${scoreboard.wickets}` : "--/-"}
+                  <span className="big-overs">({scoreboard?.overs ?? "0.0"} ov)</span>
+                </div>
+                {runsNeeded !== null && (
+                <div style={{ fontSize: "0.78rem", color: "#d1fae5", marginTop: 6, fontWeight: 600 }}>
+                  {runsNeeded === 0
+                    ? "Target chased!"
+                    : ballsRemaining === 0
+                    ? "Innings complete"
+                    : `Need ${runsNeeded} runs in ${ballsRemaining} balls · RRR ${reqRunRate}`}
+                </div>
+              )}
+              </div>
             </div>
           </div>
 
-          <div className="stats-right">
-            <div>
-              CRR: <strong>{scoreboard ? scoreboard.runRate.toFixed(2) : "0.00"}</strong>
+          <div className="hero-stats">
+            <div className="hero-stat-box">
+              <span>Run Rate</span>
+              <strong>{scoreboard ? scoreboard.runRate.toFixed(2) : "0.00"}</strong>
             </div>
             {scoreboard?.target ? (
-              <div>
-                Target: <strong>{scoreboard.target}</strong>
+              <div className="hero-stat-box">
+                <span>Target</span>
+                <strong>{scoreboard.target}</strong>
               </div>
             ) : (
-              <div>
-                vs <strong>{scoreboard?.bowlingTeam || "Opponent"}</strong>
+              <div className="hero-stat-box">
+                <span>Bowling</span>
+                <strong>{scoreboard?.bowlingTeam || "TBD"}</strong>
               </div>
             )}
           </div>
-        </div>
 
-        <div className="over-strip" aria-label="Recent deliveries">
-          <span className="over-strip-label">Recent:</span>
-          {lastSixChips.length === 0 ? (
-            <span className="over-strip-label">Waiting for next ball...</span>
-          ) : (
-            lastSixChips.map((b) => {
-              const chip = getChipInfo(b);
-              return (
-                <span key={b.seq} className={`ball-chip ${chip.cls}`} title={`#${b.seq} ${b.batsman}`}>
-                  {chip.label}
-                </span>
-              );
-            })
-          )}
+          <div className="over-strip" aria-label="Recent deliveries">
+            <span className="over-strip-label">Recent</span>
+            {lastSixChips.length === 0 ? (
+              <span className="over-strip-label">Waiting...</span>
+            ) : (
+              lastSixChips.map((b) => {
+                const chip = getChipInfo(b);
+                return (
+                  <span key={b.seq} className={`ball-chip ${chip.cls}`} title={`${b.bowler} to ${b.batsman}`}>
+                    {chip.label}
+                  </span>
+                );
+              })
+            )}
+          </div>
         </div>
       </section>
 
-      {/* Navigation Tabs */}
-      <nav className="tabs" role="tablist" aria-label="Match sections">
-        <button
-          role="tab"
-          aria-selected={tab === "feed"}
-          className={`tab-btn ${tab === "feed" ? "active" : ""}`}
-          onClick={() => setTab("feed")}
-        >
-          <Activity size={16} aria-hidden="true" />
-          <span>Live</span>
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "predict"}
-          className={`tab-btn ${tab === "predict" ? "active" : ""}`}
-          onClick={() => setTab("predict")}
-        >
-          <Trophy size={16} aria-hidden="true" />
-          <span>Predict</span>
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "chat"}
-          className={`tab-btn ${tab === "chat" ? "active" : ""}`}
-          onClick={() => setTab("chat")}
-        >
-          <MessageSquare size={16} aria-hidden="true" />
-          <span>Chat</span>
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "ask"}
-          className={`tab-btn ${tab === "ask" ? "active" : ""}`}
-          onClick={() => setTab("ask")}
-        >
-          <Sparkles size={16} aria-hidden="true" />
-          <span>Ask AI</span>
-        </button>
-        <button
-          role="tab"
-          aria-selected={tab === "scorecard"}
-          className={`tab-btn ${tab === "scorecard" ? "active" : ""}`}
-          onClick={() => setTab("scorecard")}
-        >
-          <BarChart3 size={16} aria-hidden="true" />
-          <span>Scorecard</span>
-        </button>
-      </nav>
-
-      {/* TAB 1: LIVE BALL-BY-BALL FEED + G2 INNINGS SUMMARY */}
-      {tab === "feed" && (
-        <>
-          {summaries.length > 0 && (
-            <section className="card summary-card" aria-label="AI Innings Summary">
-              <div className="card-title">
-                <span>AI Innings Summary — {summaries[0].battingTeam}</span>
-                <span>{summaries[0].score} ({summaries[0].overs})</span>
-              </div>
-              <ul className="summary-list">
-                {summaries[0].highlights.map((h, i) => (
-                  <li key={i}>{h}</li>
-                ))}
-              </ul>
-            </section>
-          )}
-
-          <section className="card" aria-label="Ball by ball commentary">
-            <div className="card-title">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <Radio size={15} color="#10b981" aria-hidden="true" /> Ball-by-Ball Commentary
-              </span>
-              <span className="ball-seq">{balls.length} loaded</span>
-            </div>
-
-            {balls.length === 0 ? (
-              <div className="empty-state">Waiting for live deliveries from the match simulator...</div>
-            ) : (
-              <div className="feed-list">
-                {balls.map((ball) => {
-                  const chip = getChipInfo(ball);
-                  return (
-                    <article key={ball.seq} className="ball-row">
-                      <span className={`ball-chip ${chip.cls}`}>{chip.label}</span>
-                      <div className="ball-body">
-                        <div className="ball-head">
-                          <span>
-                            {formatBallOver(ball)} · {ball.bowler} to {ball.batsman}
-                          </span>
-                          <span className="ball-seq">#{ball.seq}</span>
-                        </div>
-                        <p className="ball-commentary">
-                          {ball.commentary || "Generating commentary..."}
-                        </p>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-            )}
-          </section>
-        </>
-      )}
-
-      {/* TAB 2: PREDICTIONS & LEADERBOARD */}
-      {tab === "predict" && (
-        <>
-          <section className="card" aria-label="Over predictions">
-            <div className="card-title">
-              <span>Predict Runs — Innings {currentInnings}, Over {nextPredictOver}</span>
-            </div>
-            <p className="card-subtitle">
-              Exact bucket: <strong>+10 pts</strong> · Adjacent bucket: <strong>+3 pts</strong>. Locks as soon as the over begins!
-            </p>
-
-            {predFeedback && (
-              <div className={`banner ${predFeedback.type === "success" ? "success" : "error"}`}>
-                {predFeedback.type === "success" ? <CheckCircle2 size={16} /> : <AlertTriangle size={16} />}
-                <span>{predFeedback.text}</span>
-              </div>
-            )}
-
-            {!canPredictThisInnings ? (
-              <div className="empty-state">Final over is underway. Next innings opens shortly!</div>
-            ) : (
-              <div className="bucket-grid">
-                {(["0-5", "6-10", "11+"] as Bucket[]).map((bucket) => (
-                  <button
-                    key={bucket}
-                    type="button"
-                    className="bucket-btn"
-                    disabled={predBusy || alreadyPredictedNext}
-                    onClick={() => void handlePredict(bucket)}
-                  >
-                    {bucket} runs
-                  </button>
-                ))}
-              </div>
-            )}
-
-            {!user && (
-              <p className="card-subtitle" style={{ marginTop: 6 }}>
-                Sign in to lock your prediction and climb the live leaderboard!
-              </p>
-            )}
-
-            {myPredictions.length > 0 && (
-              <div style={{ marginTop: 12 }}>
-                <div className="team-label" style={{ marginBottom: 6 }}>Your Picks (This Match)</div>
-                {myPredictions.map((p) => (
-                  <div key={p.id} className="list-row">
-                    <span>
-                      Inn {p.innings} · Over {p.over} — <strong>{p.bucket}</strong>
-                    </span>
-                    <span style={{ color: p.scored ? "#34d399" : "#fbbf24", fontWeight: 700 }}>
-                      {p.scored ? `+${p.points} pts` : "Pending"}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </section>
-
-          <section className="card" aria-label="Leaderboard">
-            <div className="card-title">
-              <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-                <Trophy size={15} color="#f59e0b" aria-hidden="true" /> Live Leaderboard
-              </span>
-            </div>
-
-            {leaderboard.length === 0 ? (
-              <div className="empty-state">No predictions scored yet. Be the first on the board!</div>
-            ) : (
-              leaderboard.map((entry) => (
-                <div key={entry.userId} className="list-row">
-                  <span>
-                    <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
-                    <strong>{entry.name}</strong>
-                    <span className="ball-seq" style={{ marginLeft: 8 }}>
-                      {entry.predictionsCount} pick{entry.predictionsCount !== 1 ? "s" : ""}
-                    </span>
-                  </span>
-                  <strong style={{ color: "#34d399" }}>{entry.points} pts</strong>
-                </div>
-              ))
-            )}
-          </section>
-        </>
-      )}
-
-      {/* TAB 3: REALTIME FAN CHAT */}
-      {tab === "chat" && (
-        <section className="card" aria-label="Fan chat">
-          <div className="card-title">
-            <span>Live Fan Chat</span>
-            <span className="ball-seq">5 msgs / 10s · AI moderated</span>
-          </div>
-
-          {chatAlert && (
-            <div className="banner warn" role="alert">
-              <AlertTriangle size={16} aria-hidden="true" />
-              <span>{chatAlert}</span>
-            </div>
-          )}
-
-          <div className="chat-box">
-            {chatMessages.length === 0 ? (
-              <div className="empty-state">Quiet stands so far — drop the first cheer!</div>
-            ) : (
-              chatMessages.map((msg) => (
-                <div key={msg.id} className="chat-msg">
-                  <div className="chat-author">{msg.user_name}</div>
-                  <div>{msg.text}</div>
-                </div>
-              ))
-            )}
-            <div ref={chatEndRef} />
-          </div>
-
-          <form className="input-row" onSubmit={handleChatSend}>
-            <input
-              type="text"
-              className="text-input"
-              placeholder={user ? "Cheer for your team..." : "Sign in to chat..."}
-              value={chatInput}
-              onChange={(e) => setChatInput(e.target.value)}
-              maxLength={400}
-              aria-label="Chat message"
-            />
-            <button type="submit" className="send-btn" disabled={chatBusy}>
-              <Send size={14} aria-hidden="true" />
-              <span>Send</span>
-            </button>
-          </form>
-        </section>
-      )}
-
-      {/* TAB 4: GROUNDED ASK THE MATCH + VOICE MIC */}
-      {tab === "ask" && (
-        <section className="card" aria-label="Ask the match AI">
-          <div className="card-title">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Sparkles size={15} color="#10b981" aria-hidden="true" /> Ask the Match (Grounded AI)
-            </span>
-          </div>
-          <p className="card-subtitle">
-            Answers strictly from live database stats — refuses anything outside this match.
-          </p>
-
-          <div className="sample-chips">
-            {SAMPLE_QUESTIONS.map((q) => (
+      {/* DESKTOP: 2-Column Side-by-Side Pro Dashboard */}
+      {isDesktop ? (
+        <main className="dashboard-grid">
+          <div className="main-col">
+            <nav className="tabs cols-2" role="tablist" aria-label="Match feed and scorecard">
               <button
-                key={q}
-                type="button"
-                className="chip-btn"
-                onClick={() => void submitQuestion(q)}
+                role="tab"
+                aria-selected={mainTab === "feed"}
+                className={`tab-btn ${mainTab === "feed" ? "active" : ""}`}
+                onClick={() => setMainTab("feed")}
               >
-                {q}
+                <Activity size={16} aria-hidden="true" />
+                <span>Live Feed</span>
               </button>
-            ))}
+              <button
+                role="tab"
+                aria-selected={mainTab === "scorecard"}
+                className={`tab-btn ${mainTab === "scorecard" ? "active" : ""}`}
+                onClick={() => setMainTab("scorecard")}
+              >
+                <BarChart3 size={16} aria-hidden="true" />
+                <span>Scorecard</span>
+              </button>
+            </nav>
+
+            {mainTab === "feed" ? renderFeed() : renderScorecard()}
           </div>
 
-          <form
-            className="input-row"
-            onSubmit={(e) => {
-              e.preventDefault();
-              void submitQuestion(askInput);
-            }}
-          >
-            <input
-              type="text"
-              className="text-input"
-              placeholder="Ask stats or tap the mic..."
-              value={askInput}
-              onChange={(e) => setAskInput(e.target.value)}
-              maxLength={300}
-              aria-label="Ask a question about the match"
-            />
+          <aside className="side-col">
+            <nav className="tabs cols-3" role="tablist" aria-label="Fan hub">
+              <button
+                role="tab"
+                aria-selected={sideTab === "ask"}
+                className={`tab-btn ${sideTab === "ask" ? "active" : ""}`}
+                onClick={() => setSideTab("ask")}
+              >
+                <Sparkles size={15} aria-hidden="true" />
+                <span>Ask AI</span>
+              </button>
+              <button
+                role="tab"
+                aria-selected={sideTab === "predict"}
+                className={`tab-btn ${sideTab === "predict" ? "active" : ""}`}
+                onClick={() => setSideTab("predict")}
+              >
+                <Trophy size={15} aria-hidden="true" />
+                <span>Predict</span>
+              </button>
+              <button
+                role="tab"
+                aria-selected={sideTab === "chat"}
+                className={`tab-btn ${sideTab === "chat" ? "active" : ""}`}
+                onClick={() => setSideTab("chat")}
+              >
+                <MessageSquare size={15} aria-hidden="true" />
+                <span>Chat</span>
+              </button>
+            </nav>
+
+            {sideTab === "ask" && renderAsk()}
+            {sideTab === "predict" && renderPredict()}
+            {sideTab === "chat" && renderChat()}
+          </aside>
+        </main>
+      ) : (
+        /* MOBILE: Crisp Single-Column 5-Tab Layout */
+        <main>
+          <nav className="tabs cols-5" role="tablist" aria-label="Match sections">
             <button
-              type="button"
-              className={`mic-btn ${listening ? "listening" : ""}`}
-              onClick={toggleVoiceAsk}
-              aria-label={listening ? "Stop voice input" : "Ask using voice"}
-              title="Voice Ask"
+              role="tab"
+              aria-selected={mobileTab === "feed"}
+              className={`tab-btn ${mobileTab === "feed" ? "active" : ""}`}
+              onClick={() => setMobileTab("feed")}
             >
-              {listening ? <MicOff size={16} /> : <Mic size={16} />}
+              <Activity size={16} aria-hidden="true" />
+              <span>Live</span>
             </button>
-            <button type="submit" className="send-btn" disabled={askBusy}>
-              <Sparkles size={14} aria-hidden="true" />
-              <span>{askBusy ? "..." : "Ask"}</span>
+            <button
+              role="tab"
+              aria-selected={mobileTab === "predict"}
+              className={`tab-btn ${mobileTab === "predict" ? "active" : ""}`}
+              onClick={() => setMobileTab("predict")}
+            >
+              <Trophy size={16} aria-hidden="true" />
+              <span>Predict</span>
             </button>
-          </form>
+            <button
+              role="tab"
+              aria-selected={mobileTab === "chat"}
+              className={`tab-btn ${mobileTab === "chat" ? "active" : ""}`}
+              onClick={() => setMobileTab("chat")}
+            >
+              <MessageSquare size={16} aria-hidden="true" />
+              <span>Chat</span>
+            </button>
+            <button
+              role="tab"
+              aria-selected={mobileTab === "ask"}
+              className={`tab-btn ${mobileTab === "ask" ? "active" : ""}`}
+              onClick={() => setMobileTab("ask")}
+            >
+              <Sparkles size={16} aria-hidden="true" />
+              <span>Ask AI</span>
+            </button>
+            <button
+              role="tab"
+              aria-selected={mobileTab === "scorecard"}
+              className={`tab-btn ${mobileTab === "scorecard" ? "active" : ""}`}
+              onClick={() => setMobileTab("scorecard")}
+            >
+              <BarChart3 size={16} aria-hidden="true" />
+              <span>Score</span>
+            </button>
+          </nav>
 
-          <div className="chat-box" style={{ marginTop: 12 }}>
-            {askHistory.length === 0 ? (
-              <div className="empty-state">Try tapping a sample question above or speak with the mic!</div>
-            ) : (
-              askHistory.map((item, idx) => (
-                <div key={idx} className="chat-msg">
-                  <div className="chat-author">Q: {item.q}</div>
-                  <div style={{ lineHeight: 1.45 }}>{item.a}</div>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
+          {mobileTab === "feed" && renderFeed()}
+          {mobileTab === "predict" && renderPredict()}
+          {mobileTab === "chat" && renderChat()}
+          {mobileTab === "ask" && renderAsk()}
+          {mobileTab === "scorecard" && renderScorecard()}
+        </main>
       )}
 
-      {/* TAB 5: FULL SCORECARD */}
-      {tab === "scorecard" && (
-        <>
-          {snapshot ? (
-            [snapshot.innings1, snapshot.innings2]
-              .filter((inn) => inn.legalBalls > 0 || inn.runs > 0 || inn.innings === 1)
-              .map((inn: InningsSummary) => (
-                <section key={inn.innings} className="card" aria-label={`Innings ${inn.innings} scorecard`}>
-                  <div className="card-title">
-                    <span>{inn.battingTeam} (Inn {inn.innings})</span>
-                    <span>
-                      {inn.runs}/{inn.wickets} ({inn.overs})
-                    </span>
-                  </div>
-
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Batter</th>
-                          <th className="num">R</th>
-                          <th className="num">B</th>
-                          <th className="num">4s</th>
-                          <th className="num">6s</th>
-                          <th className="num">SR</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {inn.batters.length === 0 ? (
-                          <tr>
-                            <td colSpan={6} style={{ color: "#94a3b8" }}>No batting data yet</td>
-                          </tr>
-                        ) : (
-                          inn.batters.map((b) => (
-                            <tr key={b.name}>
-                              <td>
-                                {b.name} {b.isOut ? "" : "*"}
-                              </td>
-                              <td className="num"><strong>{b.runs}</strong></td>
-                              <td className="num">{b.balls}</td>
-                              <td className="num">{b.fours}</td>
-                              <td className="num">{b.sixes}</td>
-                              <td className="num">{b.strikeRate}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  <div className="table-wrap">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>Bowler</th>
-                          <th className="num">O</th>
-                          <th className="num">R</th>
-                          <th className="num">W</th>
-                          <th className="num">Econ</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {inn.bowlers.length === 0 ? (
-                          <tr>
-                            <td colSpan={5} style={{ color: "#94a3b8" }}>No bowling data yet</td>
-                          </tr>
-                        ) : (
-                          inn.bowlers.map((bw) => (
-                            <tr key={bw.name}>
-                              <td>{bw.name}</td>
-                              <td className="num">{bw.overs}</td>
-                              <td className="num">{bw.runs}</td>
-                              <td className="num"><strong>{bw.wickets}</strong></td>
-                              <td className="num">{bw.economy}</td>
-                            </tr>
-                          ))
-                        )}
-                      </tbody>
-                    </table>
-                  </div>
-
-                  {inn.fallOfWickets.length > 0 && (
-                    <div className="card-subtitle" style={{ marginBottom: 0 }}>
-                      <strong>Fall of wickets:</strong>{" "}
-                      {inn.fallOfWickets
-                        .map((f) => `${f.score} (${f.batsman}, ${f.over})`)
-                        .join(" · ")}
-                    </div>
-                  )}
-                </section>
-              ))
-          ) : (
-            <div className="card empty-state">Scorecard is loading...</div>
-          )}
-        </>
-      )}
+      <footer className="app-footer">
+        Krikbuzz Live · Real-Time WebSockets · Grounded AI Match Centre
+      </footer>
 
       {/* Auth Modal */}
       {showAuthModal && (
