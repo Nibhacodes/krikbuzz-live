@@ -65,6 +65,16 @@ function getChipInfo(ball: BallItem): { label: string; cls: string } {
   return { label: String(ball.runs), cls: "" };
 }
 
+function getBallEventName(ball: BallItem): string {
+  if (ball.isWicket) return "WICKET";
+  if (ball.extraType === "wd") return "WIDE";
+  if (ball.extraType === "nb") return "NO-BALL";
+  if (ball.runs === 6) return "SIX";
+  if (ball.runs === 4) return "FOUR";
+  if (ball.runs === 0) return "DOT";
+  return `${ball.runs} run${ball.runs !== 1 ? "s" : ""}`;
+}
+
 function formatBallOver(ball: BallItem): string {
   if (!ball.isLegal) {
     return `${ball.over - 1}.${ball.ballInOver - 1} (${ball.extraType?.toUpperCase() || "EX"})`;
@@ -307,10 +317,10 @@ export default function App() {
   const [predFeedback, setPredFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [predBusy, setPredBusy] = useState(false);
 
-  // Chat state
+  // Chat state (distinct amber 429 vs red 422 moderation)
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
-  const [chatAlert, setChatAlert] = useState<string | null>(null);
+  const [chatAlert, setChatAlert] = useState<{ type: "warn" | "error"; text: string } | null>(null);
 
   // Ask AI + Voice state
   const [askInput, setAskInput] = useState("");
@@ -322,8 +332,10 @@ export default function App() {
   const [listening, setListening] = useState(false);
   const recognitionRef = useRef<any>(null);
 
-  // Wicket Notifications toggle
+  // Wicket Notifications & Sync timestamp
   const [notifyWickets, setNotifyWickets] = useState(false);
+  const [showAlertsMenu, setShowAlertsMenu] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(() => loadOfflineSnapshot().savedAt);
   const notifyRef = useRef(false);
 
   const lastSeqRef = useRef(0);
@@ -416,7 +428,7 @@ export default function App() {
       if (reg) {
         await reg.showNotification(title, {
           body,
-          icon: "/icon.svg",
+          icon: "/icon.svg?v=2",
           data: { url: "/?tab=feed" },
         });
         return;
@@ -424,7 +436,7 @@ export default function App() {
     } catch {
       // Fallback
     }
-    const n = new Notification(title, { body, icon: "/icon.svg" });
+    const n = new Notification(title, { body, icon: "/icon.svg?v=2" });
     n.onclick = () => {
       window.focus();
       setMainTab("feed");
@@ -457,6 +469,7 @@ export default function App() {
       setSnapshot(snap);
       setScoreboard(snap.scoreboard);
       setIsOfflineCache(false);
+      setLastSyncedAt(new Date().toISOString());
       saveOfflineSnapshot(snap, ballsRef.current);
     } catch {
       // Keep cached state cleanly
@@ -501,6 +514,7 @@ export default function App() {
         setChatMessages(chatRes.messages);
         setSummaries(sumRes.summaries);
         setIsOfflineCache(false);
+        setLastSyncedAt(new Date().toISOString());
       } catch {
         if (cached.snapshot) {
           setSnapshot(cached.snapshot);
@@ -552,6 +566,7 @@ export default function App() {
           if (msg.type === "snapshot" && msg.scoreboard) {
             setScoreboard(msg.scoreboard);
             setIsOfflineCache(false);
+            setLastSyncedAt(new Date().toISOString());
           } else if (msg.type === "ball") {
             const incoming = normalizeBall(msg);
             if (incoming.seq > lastSeqRef.current) {
@@ -560,6 +575,7 @@ export default function App() {
             if (msg.scoreboard) {
               setScoreboard(msg.scoreboard);
               setScorePopKey((k) => k + 1);
+              setLastSyncedAt(new Date().toISOString());
               setSrAnnouncement(
                 `${msg.scoreboard.battingTeam} ${msg.scoreboard.runs} for ${msg.scoreboard.wickets} in ${msg.scoreboard.overs} overs.`
               );
@@ -795,11 +811,20 @@ export default function App() {
       setChatInput("");
     } catch (err) {
       if (err instanceof ApiError && err.status === 429) {
-        setChatAlert("Rate limit reached (5 messages / 10 sec). Slow down a bit!");
+        setChatAlert({
+          type: "warn",
+          text: "Rate limit reached (5 messages / 10 sec). Please wait a few seconds.",
+        });
       } else if (err instanceof ApiError && err.status === 422) {
-        setChatAlert(`Blocked by AI Moderation: ${err.message}`);
+        setChatAlert({
+          type: "error",
+          text: `Blocked by AI Moderation (HTTP 422): ${err.message}`,
+        });
       } else {
-        setChatAlert(err instanceof Error ? err.message : "Failed to send message");
+        setChatAlert({
+          type: "error",
+          text: err instanceof Error ? err.message : "Failed to send message",
+        });
       }
     } finally {
       setChatBusy(false);
@@ -818,7 +843,7 @@ export default function App() {
         body: JSON.stringify({ question: q }),
       });
       const ctx = scoreboard
-        ? `Verified DB · ${scoreboard.battingTeam} ${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs} ov) · CRR ${scoreboard.runRate.toFixed(2)}`
+        ? `Verified DB · ${scoreboard.battingTeam} ${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs} overs) · CRR ${scoreboard.runRate.toFixed(2)}`
         : "Verified from live database";
       setAskHistory((prev) => [{ q, a: res.answer, ctx }, ...prev]);
     } catch (err) {
@@ -916,7 +941,7 @@ export default function App() {
               </strong>
             </div>
             <span className="summary-score-pill">
-              {summaries[0].score} ({summaries[0].overs} ov)
+              {summaries[0].score} ({summaries[0].overs} overs)
             </span>
           </div>
 
@@ -1002,7 +1027,7 @@ export default function App() {
               const tagInfo = ball.isWicket
                 ? { label: "WICKET", cls: "wicket" }
                 : ball.extraType
-                ? { label: ball.extraType.toUpperCase(), cls: "extra" }
+                ? { label: ball.extraType === "wd" ? "WIDE" : "NO-BALL", cls: "extra" }
                 : ball.runs === 6
                 ? { label: "SIX", cls: "six" }
                 : ball.runs === 4
@@ -1015,7 +1040,9 @@ export default function App() {
                   key={ball.seq}
                   className={`ball-row ${rowAccent} ${isLatest ? "is-latest is-new" : ""}`}
                 >
-                  <span className={`ball-chip ${chip.cls}`}>{chip.label}</span>
+                  <span className={`ball-chip ${chip.cls}`} aria-label={getBallEventName(ball)}>
+                    {chip.label}
+                  </span>
                   <div className="ball-body">
                     <div className="ball-head">
                       <span>
@@ -1111,7 +1138,7 @@ export default function App() {
                   </div>
                   <span>{(scoreboard?.runRate ?? 0).toFixed(2)}</span>
                 </div>
-                {scoreboard?.target && (
+                {scoreboard?.target ? (
                   <div className="rate-row">
                     <span className="rate-label">RRR</span>
                     <div className="rate-track">
@@ -1126,6 +1153,10 @@ export default function App() {
                         {rrrDelta > 0 ? `▲ +${rrrDelta}` : `▼ ${rrrDelta}`}
                       </span>
                     )}
+                  </div>
+                ) : (
+                  <div className="ball-seq" style={{ marginTop: 4 }}>
+                    RRR updates live during Innings 2 chase
                   </div>
                 )}
               </div>
@@ -1201,7 +1232,7 @@ export default function App() {
                     {inn.battingTeam} <span className="ball-seq">(Inn {inn.innings})</span>
                   </span>
                   <span>
-                    {inn.runs}/{inn.wickets} ({inn.overs})
+                    {inn.runs}/{inn.wickets} ({inn.overs} overs)
                   </span>
                 </div>
 
@@ -1288,7 +1319,7 @@ export default function App() {
                     <strong>{totalFours}×4, {totalSixes}×6</strong>
                   </span>
                   <span>
-                    Total: <strong>{inn.runs}/{inn.wickets}</strong> ({inn.overs} · RR {inn.runRate.toFixed(2)})
+                    Total: <strong>{inn.runs}/{inn.wickets}</strong> ({inn.overs} overs · RR {inn.runRate.toFixed(2)})
                   </span>
                 </div>
 
@@ -1476,9 +1507,23 @@ export default function App() {
       </div>
 
       {chatAlert && (
-        <div className="banner warn" role="alert">
-          <AlertTriangle size={15} aria-hidden="true" />
-          <span>{chatAlert}</span>
+        <div
+          className={`banner ${chatAlert.type}`}
+          role="alert"
+          style={{ justifyContent: "space-between", fontSize: "0.8rem" }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={15} aria-hidden="true" />
+            <span>{chatAlert.text}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss chat alert"
+            onClick={() => setChatAlert(null)}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}
+          >
+            <X size={13} />
+          </button>
         </div>
       )}
 
@@ -1632,120 +1677,184 @@ export default function App() {
       </div>
 
       {/* Top Header */}
-      <header className="topbar">
-        <div className="brand">
-          <div className="brand-dot" aria-hidden="true">
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
-              <circle cx="12" cy="12" r="9.2" stroke="#ffffff" strokeWidth="1.9" />
-              <path
-                d="M7.4 5.3c2.8 4.2 2.8 9.2 0 13.4M16.6 5.3c-2.8 4.2-2.8 9.2 0 13.4"
-                stroke="#a7f3d0"
-                strokeWidth="1.8"
-                strokeLinecap="round"
-              />
-              <circle cx="12" cy="12" r="1.9" fill="#ffffff" />
-            </svg>
+      <div className="header-wrap">
+        <header className="topbar">
+          <div className="brand">
+            <div className="brand-dot" aria-hidden="true">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+                <circle cx="12" cy="12" r="9.2" stroke="#ffffff" strokeWidth="1.9" />
+                <path
+                  d="M7.4 5.3c2.8 4.2 2.8 9.2 0 13.4M16.6 5.3c-2.8 4.2-2.8 9.2 0 13.4"
+                  stroke="#a7f3d0"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                />
+                <circle cx="12" cy="12" r="1.9" fill="#ffffff" />
+              </svg>
+            </div>
+            <div className="brand-text">
+              <span className="brand-title">Krikbuzz Live</span>
+              <span className="brand-eyebrow">Real-Time AI Match Centre</span>
+            </div>
           </div>
-          <span>Krikbuzz Live</span>
-          <span className="brand-sub">Real-Time AI Match Centre</span>
-        </div>
 
-        <div className="topbar-actions">
-          <span className={`status-pill ${connStatus}`} aria-label={`Connection status: ${connStatus}`}>
-            {connStatus === "offline" ? (
-              <WifiOff size={12} aria-hidden="true" />
-            ) : (
-              <span className="dot-pulse" aria-hidden="true" />
-            )}
-            {connStatus}
-          </span>
+          <div className="topbar-actions">
+            <span className={`status-pill ${connStatus}`} aria-label={`Connection status: ${connStatus}`}>
+              {connStatus === "offline" ? (
+                <WifiOff size={12} aria-hidden="true" />
+              ) : (
+                <span className="dot-pulse" aria-hidden="true" />
+              )}
+              {connStatus}
+            </span>
 
-          <button
-            type="button"
-            className={`icon-btn ${notifyWickets ? "active" : ""}`}
-            onClick={toggleWicketNotifications}
-            aria-label={notifyWickets ? "Disable wicket notifications" : "Enable wicket notifications"}
-            title="Wicket Alerts"
-          >
-            {notifyWickets ? <Bell size={15} /> : <BellOff size={15} />}
-          </button>
-
-          {user ? (
-            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <span
-                className="status-pill"
-                style={{
-                  textTransform: "none",
-                  letterSpacing: 0,
-                  padding: "4px 11px 4px 5px",
-                  fontSize: "0.78rem",
-                  color: "#0f172a",
-                }}
+            <div className="bell-anchor">
+              <button
+                type="button"
+                className={`icon-btn ${notifyWickets ? "active" : ""}`}
+                onClick={() => setShowAlertsMenu((s) => !s)}
+                aria-label="Match alerts menu"
+                aria-expanded={showAlertsMenu}
+                title="Match Alerts"
               >
+                {notifyWickets ? <Bell size={15} /> : <BellOff size={15} />}
+              </button>
+
+              {showAlertsMenu && (
+                <div className="alerts-popover" role="menu" aria-label="Wicket and key match alerts">
+                  <div className="alerts-head">
+                    <span>Match Alerts</span>
+                    <button
+                      type="button"
+                      className={`pause-btn ${notifyWickets ? "" : "paused"}`}
+                      onClick={() => void toggleWicketNotifications()}
+                    >
+                      {notifyWickets ? "Alerts ON" : "Enable"}
+                    </button>
+                  </div>
+                  {balls.filter((b) => b.isWicket || b.runs === 6).slice(0, 3).length === 0 ? (
+                    <div className="alerts-item" style={{ color: "#64748b" }}>
+                      No wickets or sixes yet in recent deliveries.
+                    </div>
+                  ) : (
+                    balls
+                      .filter((b) => b.isWicket || b.runs === 6)
+                      .slice(0, 3)
+                      .map((ev) => (
+                        <button
+                          key={ev.seq}
+                          type="button"
+                          className="alerts-item"
+                          style={{ width: "100%", border: "none", textAlign: "left", cursor: "pointer" }}
+                          onClick={() => {
+                            setMainTab("feed");
+                            setMobileTab("feed");
+                            setShowAlertsMenu(false);
+                          }}
+                        >
+                          <strong style={{ color: ev.isWicket ? "#b91c1c" : "#6d28d9" }}>
+                            {ev.isWicket ? "WICKET" : "SIX"}
+                          </strong>{" "}
+                          · {formatBallOver(ev)} — {ev.batsman} ({ev.bowler})
+                        </button>
+                      ))
+                  )}
+                </div>
+              )}
+            </div>
+
+            {user ? (
+              <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
                 <span
+                  className="status-pill"
                   style={{
-                    width: 22,
-                    height: 22,
-                    borderRadius: "999px",
-                    background: "linear-gradient(135deg, #10b981, #047857)",
-                    color: "#fff",
-                    display: "inline-grid",
-                    placeItems: "center",
-                    fontSize: "0.7rem",
-                    fontWeight: 800,
+                    textTransform: "none",
+                    letterSpacing: 0,
+                    padding: "4px 10px 4px 5px",
+                    fontSize: "0.78rem",
+                    color: "#0f172a",
                   }}
                 >
-                  {user.name.charAt(0).toUpperCase()}
+                  <span
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: "999px",
+                      background: "linear-gradient(135deg, #10b981, #047857)",
+                      color: "#fff",
+                      display: "inline-grid",
+                      placeItems: "center",
+                      fontSize: "0.7rem",
+                      fontWeight: 800,
+                    }}
+                  >
+                    {user.name.charAt(0).toUpperCase()}
+                  </span>
+                  <span>{user.name.split(" ")[0]}</span>
                 </span>
-                <span>{user.name.split(" ")[0]}</span>
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={handleLogout}
-                aria-label="Log out"
-                title="Log out"
-              >
-                <LogOut size={14} />
-              </button>
-            </div>
-          ) : (
-            <>
-              <button
-                type="button"
-                className="auth-btn"
-                onClick={() => {
-                  setAuthMode("login");
-                  setAuthError(null);
-                  setShowAuthModal(true);
-                }}
-              >
-                <LogIn size={14} />
-                <span>Log In</span>
-              </button>
-              <button
-                type="button"
-                className="auth-btn primary"
-                onClick={() => {
-                  setAuthMode("signup");
-                  setAuthError(null);
-                  setShowAuthModal(true);
-                }}
-              >
-                <span>Sign Up</span>
-              </button>
-            </>
-          )}
-        </div>
-      </header>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={handleLogout}
+                  aria-label="Log out"
+                  title="Log out"
+                >
+                  <LogOut size={14} />
+                </button>
+              </div>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  className="auth-btn"
+                  onClick={() => {
+                    setAuthMode("login");
+                    setAuthError(null);
+                    setShowAuthModal(true);
+                  }}
+                >
+                  <LogIn size={14} />
+                  <span>Log In</span>
+                </button>
+                <button
+                  type="button"
+                  className="auth-btn primary"
+                  onClick={() => {
+                    setAuthMode("signup");
+                    setAuthError(null);
+                    setShowAuthModal(true);
+                  }}
+                >
+                  <span>Sign Up</span>
+                </button>
+              </>
+            )}
+          </div>
+        </header>
 
-      {/* Banners */}
-      {isOfflineCache && (
-        <div className="banner warn" role="status">
-          <WifiOff size={15} aria-hidden="true" />
-          <span>Offline mode — showing last cached scorecard. Live updates resume automatically.</span>
+        <div className="match-info-strip" aria-label="Match information">
+          <div>
+            <div className="match-info-eyebrow">India AI Premier League</div>
+            <div className="match-info-title">
+              Match ID: {MATCH_ID} · Cycle #{scoreboard?.cycle ?? 1}
+            </div>
+          </div>
+          <span className="innings-pill">Innings {scoreboard?.innings ?? 1}</span>
         </div>
-      )}
+
+        {isOfflineCache && (
+          <div className="offline-strip" role="status">
+            <WifiOff size={15} style={{ marginTop: 2, flexShrink: 0 }} aria-hidden="true" />
+            <div>
+              <strong>Offline mode</strong>
+              <span>
+                Showing cached scorecard
+                {lastSyncedAt ? ` · Last synced: ${formatChatTime(lastSyncedAt)}` : ""}
+              </span>
+            </div>
+          </div>
+        )}
+      </div>
 
       {errorMsg && (
         <div className="banner error" role="alert" style={{ justifyContent: "space-between" }}>
@@ -1775,17 +1884,17 @@ export default function App() {
         <div className="hero-layout">
           <div>
             <div className="match-meta">
-              <span>{snapshot?.match.title || "India AI Premier League"}</span>
-              <span className="meta-pill">
-                Inn {scoreboard?.innings ?? 1} · {scoreboard?.oversLimit ?? 5} Ov
+              <span>
+                {scoreboard?.battingTeam || "Team A"} vs {scoreboard?.bowlingTeam || "Team B"}
               </span>
+              <span className="meta-pill">{scoreboard?.oversLimit ?? 5} Overs Format</span>
             </div>
             <div className="score-row">
               <div>
                 <div className="team-label">{scoreboard?.battingTeam || "Loading match..."}</div>
                 <div key={scorePopKey} className={`big-score ${scorePopKey > 0 ? "score-pop" : ""}`}>
                   {scoreboard ? `${scoreboard.runs}/${scoreboard.wickets}` : "--/-"}
-                  <span className="big-overs">({scoreboard?.overs ?? "0.0"} ov)</span>
+                  <span className="big-overs">({scoreboard?.overs ?? "0.0"} overs)</span>
                 </div>
                 {runsNeeded !== null && (
                   <div style={{ fontSize: "0.78rem", color: "#d1fae5", marginTop: 6, fontWeight: 600 }}>
@@ -1841,8 +1950,14 @@ export default function App() {
             ) : (
               lastSixChips.map((b) => {
                 const chip = getChipInfo(b);
+                const eventName = getBallEventName(b);
                 return (
-                  <span key={b.seq} className={`ball-chip ${chip.cls}`} title={`${b.bowler} to ${b.batsman}`}>
+                  <span
+                    key={b.seq}
+                    className={`ball-chip ${chip.cls}`}
+                    title={`${eventName} · ${b.bowler} to ${b.batsman}`}
+                    aria-label={`${eventName} by ${b.batsman}`}
+                  >
                     {chip.label}
                   </span>
                 );
