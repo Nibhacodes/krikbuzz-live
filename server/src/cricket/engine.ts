@@ -41,9 +41,18 @@ export interface BowlerStats {
   name: string;
   legalBalls: number;
   overs: string;
+  maidens: number;
   runs: number;
   wickets: number;
   economy: number;
+}
+
+export interface PartnershipStats {
+  wicketNo: number;
+  batter: string;
+  runs: number;
+  balls: number;
+  isActive: boolean;
 }
 
 export interface InningsSummary {
@@ -56,9 +65,12 @@ export interface InningsSummary {
   overs: string;
   runRate: number;
   extras: number;
+  activeBatter: string | null;
+  activeBowler: string | null;
   overTotals: Record<number, number>;
   batters: BatterStats[];
   bowlers: BowlerStats[];
+  partnerships: PartnershipStats[];
   fallOfWickets: { wicket: number; score: string; over: string; batsman: string }[];
 }
 
@@ -124,7 +136,11 @@ export function computeInningsSummary(
   const overTotals: Record<number, number> = {};
   const batterMap = new Map<string, BatterStats>();
   const bowlerMap = new Map<string, BowlerStats>();
+  const bowlerOverMap = new Map<string, { bowler: string; legalCount: number; runsConceded: number }>();
   const fallOfWickets: InningsSummary["fallOfWickets"] = [];
+  const partnerships: PartnershipStats[] = [];
+
+  let currentStand: PartnershipStats | null = null;
 
   for (const b of innBalls) {
     const ballTotal = b.runs + b.extras;
@@ -133,6 +149,19 @@ export function computeInningsSummary(
     if (b.is_legal) legalBalls += 1;
 
     overTotals[b.over_num] = (overTotals[b.over_num] || 0) + ballTotal;
+
+    // Track stand / partnership for this wicket
+    if (!currentStand) {
+      currentStand = {
+        wicketNo: wickets + 1,
+        batter: b.batsman,
+        runs: 0,
+        balls: 0,
+        isActive: true,
+      };
+    }
+    currentStand.runs += ballTotal;
+    if (b.extra_type !== "wd") currentStand.balls += 1;
 
     // Batter stats
     const bat = batterMap.get(b.batsman) || {
@@ -145,7 +174,6 @@ export function computeInningsSummary(
       isOut: false,
     };
     bat.runs += b.runs;
-    // Wides do not count as a ball faced by the batter
     if (b.extra_type !== "wd") bat.balls += 1;
     if (b.runs === 4) bat.fours += 1;
     if (b.runs === 6) bat.sixes += 1;
@@ -158,6 +186,7 @@ export function computeInningsSummary(
       name: b.bowler,
       legalBalls: 0,
       overs: "0.0",
+      maidens: 0,
       runs: 0,
       wickets: 0,
       economy: 0,
@@ -169,6 +198,17 @@ export function computeInningsSummary(
     bowl.economy = calcRunRate(bowl.runs, bowl.legalBalls);
     bowlerMap.set(b.bowler, bowl);
 
+    // Track maiden over eligibility (6 legal balls & 0 total runs conceded)
+    const overKey = `${b.bowler}__${b.over_num}`;
+    const overEntry = bowlerOverMap.get(overKey) || {
+      bowler: b.bowler,
+      legalCount: 0,
+      runsConceded: 0,
+    };
+    if (b.is_legal) overEntry.legalCount += 1;
+    overEntry.runsConceded += ballTotal;
+    bowlerOverMap.set(overKey, overEntry);
+
     if (b.is_wicket) {
       wickets += 1;
       fallOfWickets.push({
@@ -177,8 +217,26 @@ export function computeInningsSummary(
         over: formatOvers(legalBalls),
         batsman: b.batsman,
       });
+
+      currentStand.isActive = false;
+      partnerships.push(currentStand);
+      currentStand = null;
     }
   }
+
+  if (currentStand) {
+    partnerships.push(currentStand);
+  }
+
+  // Finalize maidens per bowler
+  for (const entry of bowlerOverMap.values()) {
+    if (entry.legalCount === 6 && entry.runsConceded === 0) {
+      const bowl = bowlerMap.get(entry.bowler);
+      if (bowl) bowl.maidens += 1;
+    }
+  }
+
+  const lastBall = innBalls.length > 0 ? innBalls[innBalls.length - 1] : null;
 
   return {
     innings,
@@ -190,9 +248,12 @@ export function computeInningsSummary(
     overs: formatOvers(legalBalls),
     runRate: calcRunRate(runs, legalBalls),
     extras,
+    activeBatter: lastBall ? (lastBall.is_wicket ? null : lastBall.batsman) : null,
+    activeBowler: lastBall ? lastBall.bowler : null,
     overTotals,
     batters: Array.from(batterMap.values()),
     bowlers: Array.from(bowlerMap.values()),
+    partnerships,
     fallOfWickets,
   };
 }
@@ -205,7 +266,6 @@ export function generateDelivery(override?: BallOverride): {
   isWicket: boolean;
   wicketType: string | null;
 } {
-  // Deterministic override (great for admin testing via /simulate)
   if (override && (override.runs !== undefined || override.isWicket !== undefined || override.extraType !== undefined)) {
     const extraType = override.extraType ?? null;
     const isLegal = extraType !== "wd" && extraType !== "nb";
@@ -222,7 +282,6 @@ export function generateDelivery(override?: BallOverride): {
     };
   }
 
-  // Realistic weighted T20 delivery probabilities
   const r = Math.random();
   if (r < 0.05) {
     return { runs: 0, extras: 1, extraType: "wd", isLegal: false, isWicket: false, wicketType: null };

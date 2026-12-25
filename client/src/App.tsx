@@ -37,8 +37,8 @@ import type {
   InningsSummary,
   LeaderboardEntry,
   MatchSnapshot,
-  PredictionItem,
   Scoreboard,
+  PredictionItem,
   StoredSummary,
 } from "./types";
 
@@ -46,6 +46,7 @@ type TabId = "feed" | "predict" | "chat" | "ask" | "scorecard";
 type MainTab = "feed" | "scorecard";
 type SideTab = "ask" | "predict" | "chat";
 type ConnStatus = "connecting" | "live" | "reconnecting" | "offline";
+type FeedFilter = "all" | "4" | "6" | "w" | "extras";
 
 const MATCH_ID = "demo";
 const SAMPLE_QUESTIONS = [
@@ -73,13 +74,23 @@ function formatBallOver(ball: BallItem): string {
   }
   return `${ball.over - 1}.${ball.ballInOver}`;
 }
+
+function formatChatTime(iso: string): string {
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return "";
+    return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  } catch {
+    return "";
+  }
+}
+
 function computeMatchInsight(scoreboard: Scoreboard | null) {
   if (!scoreboard) return null;
   const totalBalls = scoreboard.oversLimit * 6;
   const ballsLeft = Math.max(0, totalBalls - scoreboard.legalBalls);
   const wicketsInHand = Math.max(0, 6 - scoreboard.wickets);
 
-  // Innings 1 -> Projected score + innings progress
   if (scoreboard.innings === 1 || scoreboard.target === null) {
     const progressPct = Math.min(100, Math.round((scoreboard.legalBalls / totalBalls) * 100));
     const wicketFactor = Math.max(0.65, 1 - scoreboard.wickets * 0.06);
@@ -102,7 +113,6 @@ function computeMatchInsight(scoreboard: Scoreboard | null) {
     };
   }
 
-  // Innings 2 -> Live deterministic Win Probability (logistic model)
   const runsNeeded = Math.max(0, scoreboard.target - scoreboard.runs);
   let chasePct = 50;
   if (runsNeeded === 0) {
@@ -126,6 +136,134 @@ function computeMatchInsight(scoreboard: Scoreboard | null) {
     bowlingTeam: scoreboard.bowlingTeam,
   };
 }
+
+function buildCumulativePoints(overTotals: Record<number, number>) {
+  const entries = Object.entries(overTotals)
+    .map(([ov, runs]) => ({ ov: Number(ov), runs: Number(runs) }))
+    .sort((a, b) => a.ov - b.ov);
+  let total = 0;
+  const pts: { ov: number; total: number }[] = [{ ov: 0, total: 0 }];
+  for (const e of entries) {
+    total += e.runs;
+    pts.push({ ov: e.ov, total });
+  }
+  return pts;
+}
+
+function WormChart({
+  innings1,
+  innings2,
+  oversLimit,
+}: {
+  innings1: InningsSummary;
+  innings2: InningsSummary;
+  oversLimit: number;
+}) {
+  const pts1 = buildCumulativePoints(innings1.overTotals);
+  const pts2 = buildCumulativePoints(innings2.overTotals);
+  const maxRuns = Math.max(20, ...pts1.map((p) => p.total), ...pts2.map((p) => p.total));
+
+  const W = 300;
+  const H = 120;
+  const PAD_L = 28;
+  const PAD_R = 12;
+  const PAD_T = 12;
+  const PAD_B = 24;
+  const plotW = W - PAD_L - PAD_R;
+  const plotH = H - PAD_T - PAD_B;
+
+  const toX = (ov: number) => PAD_L + (ov / Math.max(1, oversLimit)) * plotW;
+  const toY = (runs: number) => PAD_T + plotH - (runs / maxRuns) * plotH;
+
+  const line1 = pts1.map((p) => `${toX(p.ov).toFixed(1)},${toY(p.total).toFixed(1)}`).join(" ");
+  const line2 = pts2.map((p) => `${toX(p.ov).toFixed(1)},${toY(p.total).toFixed(1)}`).join(" ");
+  const area1 =
+    pts1.length > 1
+      ? `${toX(0)},${toY(0)} ${line1} ${toX(pts1[pts1.length - 1].ov)},${toY(0)}`
+      : "";
+
+  return (
+    <svg
+      className="worm-svg"
+      viewBox={`0 0 ${W} ${H}`}
+      role="img"
+      aria-label="Cumulative runs by over comparison"
+    >
+      {[0, 0.5, 1].map((frac) => {
+        const y = PAD_T + plotH - frac * plotH;
+        const val = Math.round(frac * maxRuns);
+        return (
+          <g key={frac}>
+            <line x1={PAD_L} y1={y} x2={W - PAD_R} y2={y} stroke="#e2e8f0" strokeDasharray="3 3" />
+            <text x={PAD_L - 5} y={y + 3} textAnchor="end" fontSize="8" fill="#94a3b8">
+              {val}
+            </text>
+          </g>
+        );
+      })}
+      {Array.from({ length: oversLimit + 1 }, (_, ov) => (
+        <text key={ov} x={toX(ov)} y={H - 10} textAnchor="middle" fontSize="8" fill="#94a3b8">
+          {ov}
+        </text>
+      ))}
+      <text x={PAD_L + plotW / 2} y={H - 1} textAnchor="middle" fontSize="7" fill="#64748b">
+        Overs
+      </text>
+      {area1 && <polygon points={area1} fill="rgba(5, 150, 105, 0.08)" />}
+      {pts1.length > 1 && (
+        <polyline
+          fill="none"
+          stroke="#059669"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={line1}
+        />
+      )}
+      {pts2.length > 1 && (
+        <polyline
+          fill="none"
+          stroke="#0284c7"
+          strokeWidth="2.4"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+          points={line2}
+        />
+      )}
+      {pts1.slice(1).map((p, i) => {
+        const added = p.total - pts1[i].total;
+        return (
+          <circle
+            key={`i1-${p.ov}`}
+            className="worm-dot"
+            cx={toX(p.ov)}
+            cy={toY(p.total)}
+            r="3.4"
+            fill="#059669"
+          >
+            <title>{`${innings1.battingTeam} · Over ${p.ov}: ${p.total} runs (+${added})`}</title>
+          </circle>
+        );
+      })}
+      {pts2.slice(1).map((p, i) => {
+        const added = p.total - pts2[i].total;
+        return (
+          <circle
+            key={`i2-${p.ov}`}
+            className="worm-dot"
+            cx={toX(p.ov)}
+            cy={toY(p.total)}
+            r="3.4"
+            fill="#0284c7"
+          >
+            <title>{`${innings2.battingTeam} · Over ${p.ov}: ${p.total} runs (+${added})`}</title>
+          </circle>
+        );
+      })}
+    </svg>
+  );
+}
+
 export default function App() {
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 920px)").matches : false
@@ -144,13 +282,87 @@ export default function App() {
   const [balls, setBalls] = useState<BallItem[]>([]);
   const [feedPaused, setFeedPaused] = useState(false);
   const [queuedBalls, setQueuedBalls] = useState<BallItem[]>([]);
+  const [feedFilter, setFeedFilter] = useState<FeedFilter>("all");
+  const [summaries, setSummaries] = useState<StoredSummary[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+  const [myPredictions, setMyPredictions] = useState<PredictionItem[]>([]);
+  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
+
+  const [flash, setFlash] = useState<{ text: string; cls: "four" | "six" | "wicket" } | null>(null);
+  const [scorePopKey, setScorePopKey] = useState(0);
+  const [srAnnouncement, setSrAnnouncement] = useState("");
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Auth state
+  const [user, setUser] = useState<AuthUser | null>(() => getSavedUser());
+  const [showAuthModal, setShowAuthModal] = useState(false);
+  const [authMode, setAuthMode] = useState<"login" | "signup">("signup");
+  const [authName, setAuthName] = useState("");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  // Predictions state
+  const [predFeedback, setPredFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [predBusy, setPredBusy] = useState(false);
+
+  // Chat state
+  const [chatInput, setChatInput] = useState("");
+  const [chatBusy, setChatBusy] = useState(false);
+  const [chatAlert, setChatAlert] = useState<string | null>(null);
+
+  // Ask AI + Voice state
+  const [askInput, setAskInput] = useState("");
+  const [askBusy, setAskBusy] = useState(false);
+  const [askError, setAskError] = useState<string | null>(null);
+  const [askHistory, setAskHistory] = useState<{ q: string; a: string; ctx?: string }[]>([]);
+  const [rrrDelta, setRrrDelta] = useState<number>(0);
+  const prevRrrRef = useRef<number | null>(null);
+  const [listening, setListening] = useState(false);
+  const recognitionRef = useRef<any>(null);
+
+  // Wicket Notifications toggle
+  const [notifyWickets, setNotifyWickets] = useState(false);
+  const notifyRef = useRef(false);
+
+  const lastSeqRef = useRef(0);
+  const snapshotRef = useRef<MatchSnapshot | null>(null);
+  const ballsRef = useRef<BallItem[]>([]);
+  const scorecardOpenRef = useRef(false);
   const feedPausedRef = useRef(false);
+  const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 920px)");
+    const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
+    mq.addEventListener("change", handler);
+    return () => mq.removeEventListener("change", handler);
+  }, []);
+
+  useEffect(() => {
+    notifyRef.current = notifyWickets;
+  }, [notifyWickets]);
+
+  useEffect(() => {
+    snapshotRef.current = snapshot;
+  }, [snapshot]);
+
+  useEffect(() => {
+    ballsRef.current = balls;
+  }, [balls]);
 
   useEffect(() => {
     feedPausedRef.current = feedPaused;
   }, [feedPaused]);
 
-  // Clicking a wicket notification switches straight to Live Feed
+  useEffect(() => {
+    const isOpen = isDesktop ? mainTab === "scorecard" : mobileTab === "scorecard";
+    scorecardOpenRef.current = isOpen;
+    if (isOpen) void refreshSnapshot();
+  }, [isDesktop, mainTab, mobileTab]);
+
+  // Redirect straight to Live Feed when clicking a wicket notification
   useEffect(() => {
     const onSwMessage = (event: MessageEvent) => {
       if (event.data?.type === "OPEN_LIVE_FEED") {
@@ -180,77 +392,6 @@ export default function App() {
       return [];
     });
   }
-  const [summaries, setSummaries] = useState<StoredSummary[]>([]);
-  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
-  const [myPredictions, setMyPredictions] = useState<PredictionItem[]>([]);
-  const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
-
-  const [flash, setFlash] = useState<{ text: string; cls: "four" | "six" | "wicket" } | null>(null);
-  const [srAnnouncement, setSrAnnouncement] = useState("");
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Auth state
-  const [user, setUser] = useState<AuthUser | null>(() => getSavedUser());
-  const [showAuthModal, setShowAuthModal] = useState(false);
-  const [authMode, setAuthMode] = useState<"login" | "signup">("signup");
-  const [authName, setAuthName] = useState("");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-
-  // Predictions state
-  const [predFeedback, setPredFeedback] = useState<{ type: "success" | "error"; text: string } | null>(null);
-  const [predBusy, setPredBusy] = useState(false);
-
-  // Chat state
-  const [chatInput, setChatInput] = useState("");
-  const [chatBusy, setChatBusy] = useState(false);
-  const [chatAlert, setChatAlert] = useState<string | null>(null);
-
-  // Ask AI + Voice state
-  const [askInput, setAskInput] = useState("");
-  const [askBusy, setAskBusy] = useState(false);
-  const [askHistory, setAskHistory] = useState<{ q: string; a: string }[]>([]);
-  const [listening, setListening] = useState(false);
-  const recognitionRef = useRef<any>(null);
-
-  // Wicket Push Notification toggle
-  const [notifyWickets, setNotifyWickets] = useState(false);
-  const notifyRef = useRef(false);
-
-  const lastSeqRef = useRef(0);
-  const snapshotRef = useRef<MatchSnapshot | null>(null);
-  const ballsRef = useRef<BallItem[]>([]);
-  const scorecardOpenRef = useRef(false);
-  const chatEndRef = useRef<HTMLDivElement | null>(null);
-
-  useEffect(() => {
-    const mq = window.matchMedia("(min-width: 920px)");
-    const handler = (e: MediaQueryListEvent) => setIsDesktop(e.matches);
-    mq.addEventListener("change", handler);
-    return () => mq.removeEventListener("change", handler);
-  }, []);
-
-  useEffect(() => {
-    notifyRef.current = notifyWickets;
-  }, [notifyWickets]);
-
-  useEffect(() => {
-    snapshotRef.current = snapshot;
-  }, [snapshot]);
-
-  useEffect(() => {
-    ballsRef.current = balls;
-  }, [balls]);
-
-  useEffect(() => {
-    const isOpen = isDesktop ? mainTab === "scorecard" : mobileTab === "scorecard";
-    scorecardOpenRef.current = isOpen;
-    if (isOpen) {
-      void refreshSnapshot();
-    }
-  }, [isDesktop, mainTab, mobileTab]);
 
   function triggerFlash(ball: BallItem) {
     if (ball.isWicket) {
@@ -276,12 +417,12 @@ export default function App() {
         await reg.showNotification(title, {
           body,
           icon: "/icon.svg",
-          data: { url: "/" },
+          data: { url: "/?tab=feed" },
         });
         return;
       }
     } catch {
-      // Fallback to in-tab Notification API
+      // Fallback
     }
     const n = new Notification(title, { body, icon: "/icon.svg" });
     n.onclick = () => {
@@ -318,7 +459,7 @@ export default function App() {
       setIsOfflineCache(false);
       saveOfflineSnapshot(snap, ballsRef.current);
     } catch {
-      // Keep cached state safely
+      // Keep cached state cleanly
     }
   }
 
@@ -337,7 +478,6 @@ export default function App() {
     }
   }
 
-  // Initial load + Offline hydration
   useEffect(() => {
     const cached = loadOfflineSnapshot();
     if (!navigator.onLine && cached.snapshot) {
@@ -419,6 +559,7 @@ export default function App() {
             }
             if (msg.scoreboard) {
               setScoreboard(msg.scoreboard);
+              setScorePopKey((k) => k + 1);
               setSrAnnouncement(
                 `${msg.scoreboard.battingTeam} ${msg.scoreboard.runs} for ${msg.scoreboard.wickets} in ${msg.scoreboard.overs} overs.`
               );
@@ -514,7 +655,7 @@ export default function App() {
     }
   }, [chatMessages, isDesktop, sideTab, mobileTab]);
 
-  // Predictions math
+  // Derived match calculations (strictly from live snapshot/scoreboard)
   const currentInnings = scoreboard?.innings ?? 1;
   const completedOvers = scoreboard ? Math.floor(scoreboard.legalBalls / 6) : 0;
   const currentOverStarted = scoreboard ? scoreboard.legalBalls % 6 > 0 : false;
@@ -524,6 +665,52 @@ export default function App() {
   const alreadyPredictedNext = myPredictions.some(
     (p) => p.innings === currentInnings && p.over === nextPredictOver
   );
+
+  const latestCycleBalls = balls.filter(
+    (b) => !scoreboard || b.cycle === scoreboard.cycle
+  );
+  const lastSixChips = latestCycleBalls.slice(0, 6).reverse();
+  const latestBall = latestCycleBalls[0] || null;
+
+  const totalMatchBalls = oversLimit * 6;
+  const runsNeeded =
+    scoreboard?.target !== null && scoreboard?.target !== undefined
+      ? Math.max(0, scoreboard.target - scoreboard.runs)
+      : null;
+  const ballsRemaining = scoreboard ? Math.max(0, totalMatchBalls - scoreboard.legalBalls) : 0;
+  const reqRunRate =
+    runsNeeded !== null && ballsRemaining > 0
+      ? Number((runsNeeded / (ballsRemaining / 6)).toFixed(2))
+      : 0;
+  const matchInsight = computeMatchInsight(scoreboard);
+
+  useEffect(() => {
+    if (runsNeeded === null || ballsRemaining <= 0) {
+      prevRrrRef.current = null;
+      setRrrDelta(0);
+      return;
+    }
+    if (prevRrrRef.current !== null && prevRrrRef.current !== reqRunRate) {
+      setRrrDelta(Number((reqRunRate - prevRrrRef.current).toFixed(2)));
+    }
+    prevRrrRef.current = reqRunRate;
+  }, [reqRunRate, runsNeeded, ballsRemaining]);
+
+  const activeInningsObj = snapshot
+    ? currentInnings === 1
+      ? snapshot.innings1
+      : snapshot.innings2
+    : null;
+  const heroBatter = activeInningsObj?.activeBatter ?? latestBall?.batsman ?? null;
+  const heroBowler = activeInningsObj?.activeBowler ?? latestBall?.bowler ?? null;
+
+  const filteredBalls = balls.filter((b) => {
+    if (feedFilter === "4") return b.runs === 4 && !b.isWicket;
+    if (feedFilter === "6") return b.runs === 6 && !b.isWicket;
+    if (feedFilter === "w") return b.isWicket;
+    if (feedFilter === "extras") return Boolean(b.extraType);
+    return true;
+  });
 
   async function handleAuthSubmit(e: FormEvent) {
     e.preventDefault();
@@ -558,6 +745,7 @@ export default function App() {
 
   async function handlePredict(bucket: Bucket) {
     if (!user) {
+      setAuthMode("login");
       setShowAuthModal(true);
       return;
     }
@@ -590,6 +778,7 @@ export default function App() {
   async function handleChatSend(e: FormEvent) {
     e.preventDefault();
     if (!user) {
+      setAuthMode("login");
       setShowAuthModal(true);
       return;
     }
@@ -621,18 +810,19 @@ export default function App() {
     const q = rawQuestion.trim();
     if (!q || askBusy) return;
     setAskBusy(true);
+    setAskError(null);
     setAskInput("");
     try {
       const res = await apiFetch<{ answer: string }>(`/api/matches/${MATCH_ID}/ask`, {
         method: "POST",
         body: JSON.stringify({ question: q }),
       });
-      setAskHistory((prev) => [{ q, a: res.answer }, ...prev]);
+      const ctx = scoreboard
+        ? `Verified DB · ${scoreboard.battingTeam} ${scoreboard.runs}/${scoreboard.wickets} (${scoreboard.overs} ov) · CRR ${scoreboard.runRate.toFixed(2)}`
+        : "Verified from live database";
+      setAskHistory((prev) => [{ q, a: res.answer, ctx }, ...prev]);
     } catch (err) {
-      setAskHistory((prev) => [
-        { q, a: err instanceof Error ? err.message : "Could not reach match AI." },
-        ...prev,
-      ]);
+      setAskError(err instanceof Error ? err.message : "Could not reach match AI.");
     } finally {
       setAskBusy(false);
     }
@@ -652,19 +842,19 @@ export default function App() {
         .webkitSpeechRecognition;
 
     if (!SpeechCtor) {
-      setErrorMsg("Voice Ask works in Google Chrome or Microsoft Edge.");
+      setAskError("Voice Ask works in Google Chrome or Microsoft Edge.");
       return;
     }
 
     try {
       const recognition = new SpeechCtor();
       recognition.lang = "en-IN";
-      recognition.interimResults = true; // Shows words LIVE as you speak!
+      recognition.interimResults = true;
       recognition.maxAlternatives = 1;
       recognitionRef.current = recognition;
 
       let finalTranscript = "";
-      setErrorMsg(null);
+      setAskError(null);
       setAskInput("");
       setListening(true);
 
@@ -685,68 +875,63 @@ export default function App() {
         setListening(false);
         const code = event?.error;
         if (code === "not-allowed" || code === "service-not-allowed") {
-          setErrorMsg("Microphone permission blocked — allow mic from the browser address bar.");
+          setAskError("Microphone permission blocked — allow mic from the browser address bar.");
         } else if (code === "no-speech") {
-          setErrorMsg("No speech detected. Tap the mic and speak clearly.");
+          setAskError("No speech detected. Tap the mic and speak clearly.");
         } else if (code === "audio-capture") {
-          setErrorMsg("No microphone found on this device.");
+          setAskError("No microphone found on this device.");
         } else if (code === "network") {
-          setErrorMsg("Voice recognition needs a stable internet connection.");
+          setAskError("Voice recognition needs a stable internet connection.");
         } else if (code !== "aborted") {
-          setErrorMsg(`Voice error (${code || "unknown"}). Please try typing or retry.`);
+          setAskError(`Voice error (${code || "unknown"}). Try typing or retry.`);
         }
       };
 
       recognition.onend = () => {
         setListening(false);
         const spoken = finalTranscript.trim();
-        if (spoken) {
-          void submitQuestion(spoken);
-        }
+        if (spoken) void submitQuestion(spoken);
       };
 
       recognition.start();
     } catch {
       setListening(false);
-      setErrorMsg("Could not start microphone. Please check browser permissions.");
+      setAskError("Could not start microphone. Please check browser permissions.");
     }
   }
 
-  const latestCycleBalls = balls.filter(
-    (b) => !scoreboard || b.cycle === scoreboard.cycle
-  );
-  const lastSixChips = latestCycleBalls.slice(0, 6).reverse();
- const totalMatchBalls = (scoreboard?.oversLimit ?? 5) * 6;
-const runsNeeded =
-  scoreboard?.target !== null && scoreboard?.target !== undefined
-    ? Math.max(0, scoreboard.target - scoreboard.runs)
-    : null;
-const ballsRemaining = scoreboard ? Math.max(0, totalMatchBalls - scoreboard.legalBalls) : 0;
-const reqRunRate =
-  runsNeeded !== null && ballsRemaining > 0
-    ? (runsNeeded / (ballsRemaining / 6)).toFixed(2)
-    : "0.00";
-    const matchInsight = computeMatchInsight(scoreboard);
-
-  // Reusable Panel Renderers (mounted ONLY once via isDesktop!)
+  // Reusable Panel Renderers
   const renderFeed = () => (
     <>
       {summaries.length > 0 && (
         <section className="card summary-card" aria-label="AI Innings Summary">
-          <div className="card-title">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Sparkles size={15} color="#059669" aria-hidden="true" />
-              Innings Summary — {summaries[0].battingTeam}
-            </span>
-            <span>
-              {summaries[0].score} ({summaries[0].overs})
+          <div className="summary-top">
+            <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
+              <span className="summary-badge">
+                <Sparkles size={11} aria-hidden="true" />
+                AI Highlights
+              </span>
+              <strong style={{ fontSize: "0.94rem", color: "#0f172a" }}>
+                {summaries[0].battingTeam}
+              </strong>
+            </div>
+            <span className="summary-score-pill">
+              {summaries[0].score} ({summaries[0].overs} ov)
             </span>
           </div>
-          <ul className="summary-list">
+
+          <div className="summary-highlights">
             {summaries[0].highlights.map((h, i) => (
-              <li key={i}>{h}</li>
+              <div key={i} className="summary-item">
+                <span className="summary-num">{i + 1}</span>
+                <span>{h}</span>
+              </div>
             ))}
-          </ul>
+          </div>
+
+          <div className="summary-foot">
+            Grounded strictly in verified match statistics · Innings {summaries[0].innings}
+          </div>
         </section>
       )}
 
@@ -756,7 +941,7 @@ const reqRunRate =
             <Radio size={15} color="#059669" aria-hidden="true" /> Live Commentary
           </span>
           <div className="feed-controls">
-            <span className="ball-seq">{balls.length} balls</span>
+            <span className="ball-seq">{filteredBalls.length} shown</span>
             <button
               type="button"
               className={`pause-btn ${feedPaused ? "paused" : ""}`}
@@ -767,6 +952,27 @@ const reqRunRate =
           </div>
         </div>
 
+        <div className="filter-bar" role="group" aria-label="Filter commentary">
+          {(
+            [
+              { id: "all", label: "All" },
+              { id: "4", label: "4s" },
+              { id: "6", label: "6s" },
+              { id: "w", label: "Wickets" },
+              { id: "extras", label: "Extras" },
+            ] as { id: FeedFilter; label: string }[]
+          ).map((f) => (
+            <button
+              key={f.id}
+              type="button"
+              className={`filter-pill ${feedFilter === f.id ? "active" : ""}`}
+              onClick={() => setFeedFilter(f.id)}
+            >
+              {f.label}
+            </button>
+          ))}
+        </div>
+
         {feedPaused && queuedBalls.length > 0 && (
           <button type="button" className="new-balls-pill" onClick={resumeLiveFeed}>
             ↓ {queuedBalls.length} new ball{queuedBalls.length > 1 ? "s" : ""} · Jump to Live
@@ -774,10 +980,16 @@ const reqRunRate =
         )}
 
         {balls.length === 0 ? (
-          <div className="empty-state">Waiting for live deliveries from the match simulator...</div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+            <div className="skeleton" style={{ height: 48 }} />
+            <div className="skeleton" style={{ height: 48 }} />
+            <div className="skeleton" style={{ height: 48 }} />
+          </div>
+        ) : filteredBalls.length === 0 ? (
+          <div className="empty-state">No matching deliveries for this filter yet.</div>
         ) : (
           <div className="feed-list">
-            {balls.map((ball, idx) => {
+            {filteredBalls.map((ball, idx) => {
               const chip = getChipInfo(ball);
               const rowAccent = ball.isWicket
                 ? "accent-wicket"
@@ -786,26 +998,40 @@ const reqRunRate =
                 : ball.runs === 4
                 ? "accent-four"
                 : "";
+              const isLatest = idx === 0 && !feedPaused && feedFilter === "all";
+              const tagInfo = ball.isWicket
+                ? { label: "WICKET", cls: "wicket" }
+                : ball.extraType
+                ? { label: ball.extraType.toUpperCase(), cls: "extra" }
+                : ball.runs === 6
+                ? { label: "SIX", cls: "six" }
+                : ball.runs === 4
+                ? { label: "FOUR", cls: "four" }
+                : ball.runs === 0
+                ? { label: "DOT", cls: "dot" }
+                : null;
               return (
                 <article
                   key={ball.seq}
-                  className={`ball-row ${rowAccent} ${idx === 0 && !feedPaused ? "is-new" : ""}`}
+                  className={`ball-row ${rowAccent} ${isLatest ? "is-latest is-new" : ""}`}
                 >
                   <span className={`ball-chip ${chip.cls}`}>{chip.label}</span>
                   <div className="ball-body">
                     <div className="ball-head">
                       <span>
                         {formatBallOver(ball)} · {ball.bowler} to {ball.batsman}
+                        {isLatest && <span className="event-tag latest">Latest</span>}
+                        {tagInfo && <span className={`event-tag ${tagInfo.cls}`}>{tagInfo.label}</span>}
                       </span>
                       <span className="ball-seq">#{ball.seq}</span>
                     </div>
                     <p className="ball-commentary">
                       {ball.commentary ||
-                      (ball.isWicket
-                        ? `WICKET! ${ball.bowler} removes ${ball.batsman}.`
-                        : ball.extraType
-                        ? `Extra delivery (${ball.extraType.toUpperCase()}) by ${ball.bowler}.`
-                        : `${ball.batsman} scores ${ball.runs} run${ball.runs !== 1 ? "s" : ""} off ${ball.bowler}.`)}
+                        (ball.isWicket
+                          ? `WICKET! ${ball.bowler} removes ${ball.batsman}.`
+                          : ball.extraType
+                          ? `Extra delivery (${ball.extraType.toUpperCase()}) by ${ball.bowler}.`
+                          : `${ball.batsman} scores ${ball.runs} run${ball.runs !== 1 ? "s" : ""} off ${ball.bowler}.`)}
                     </p>
                   </div>
                 </article>
@@ -817,9 +1043,146 @@ const reqRunRate =
     </>
   );
 
-  const renderScorecard = () =>
-    snapshot ? (
+  const renderScorecard = () => {
+    if (!snapshot) {
+      return (
+        <section className="card">
+          <div className="skeleton" style={{ height: 24, width: "45%", marginBottom: 14 }} />
+          <div className="skeleton" style={{ height: 96, marginBottom: 14 }} />
+          <div className="skeleton" style={{ height: 140 }} />
+        </section>
+      );
+    }
+
+    const allBattersTop = [...snapshot.innings1.batters, ...snapshot.innings2.batters]
+      .sort((a, b) => b.runs - a.runs)
+      .slice(0, 3);
+    const maxBatRuns = Math.max(10, ...allBattersTop.map((b) => b.runs));
+    const maxRate = Math.max(12, scoreboard?.runRate ?? 0, reqRunRate);
+    const allBowlersTop = [...snapshot.innings1.bowlers, ...snapshot.innings2.bowlers]
+      .sort((a, b) => b.wickets - a.wickets || a.economy - b.economy)
+      .slice(0, 3);
+    const maxWkts = Math.max(1, ...allBowlersTop.map((bw) => bw.wickets));
+
+    return (
       <>
+        {/* Advanced Match Analytics Card */}
+        <section className="card" aria-label="Match Analytics">
+          <div className="card-title">
+            <span>Match Analytics</span>
+            <span className="ball-seq">Live telemetry</span>
+          </div>
+
+          <div className="analytics-grid">
+            <div className="analytics-box">
+              <div className="analytics-title">
+                <span>Momentum (Worm)</span>
+                <span style={{ textTransform: "none", fontWeight: 600 }}>
+                  <span style={{ color: "#059669" }}>
+                    ● {snapshot.innings1.battingTeam.split(" ")[0]}
+                  </span>{" "}
+                  <span style={{ color: "#0284c7" }}>
+                    ● {snapshot.innings2.battingTeam.split(" ")[0]}
+                  </span>
+                </span>
+              </div>
+              <WormChart
+                innings1={snapshot.innings1}
+                innings2={snapshot.innings2}
+                oversLimit={snapshot.match.overs_limit}
+              />
+            </div>
+
+            <div
+              className="analytics-box"
+              style={{ display: "flex", flexDirection: "column", justifyContent: "space-between", gap: 12 }}
+            >
+              <div>
+                <div className="analytics-title">
+                  <span>{scoreboard?.target ? "CRR vs RRR" : "Current Run Rate"}</span>
+                </div>
+                <div className="rate-row">
+                  <span className="rate-label">CRR</span>
+                  <div className="rate-track">
+                    <div
+                      className="rate-fill-crr"
+                      style={{ width: `${Math.min(100, ((scoreboard?.runRate ?? 0) / maxRate) * 100)}%` }}
+                    />
+                  </div>
+                  <span>{(scoreboard?.runRate ?? 0).toFixed(2)}</span>
+                </div>
+                {scoreboard?.target && (
+                  <div className="rate-row">
+                    <span className="rate-label">RRR</span>
+                    <div className="rate-track">
+                      <div
+                        className="rate-fill-rrr"
+                        style={{ width: `${Math.min(100, (reqRunRate / maxRate) * 100)}%` }}
+                      />
+                    </div>
+                    <span>{reqRunRate.toFixed(2)}</span>
+                    {rrrDelta !== 0 && (
+                      <span className={`rrr-delta ${rrrDelta > 0 ? "up" : "down"}`}>
+                        {rrrDelta > 0 ? `▲ +${rrrDelta}` : `▼ ${rrrDelta}`}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+
+              {allBattersTop.length > 0 && (
+                <div>
+                  <div className="analytics-title">Top Batters</div>
+                  {allBattersTop.map((b, i) => (
+                    <div
+                      key={`${b.name}-${i}`}
+                      className="compare-row"
+                      style={{ gridTemplateColumns: "92px 1fr auto" }}
+                      title={`SR ${b.strikeRate} · ${b.fours}×4, ${b.sixes}×6`}
+                    >
+                      <span className="compare-name">{b.name}</span>
+                      <div className="compare-track">
+                        <div
+                          className={`compare-fill ${i === 0 ? "leader" : ""}`}
+                          style={{ width: `${Math.max(8, (b.runs / maxBatRuns) * 100)}%` }}
+                        />
+                      </div>
+                      <span style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>
+                        {b.runs} ({b.balls}) · SR {b.strikeRate}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {allBowlersTop.length > 0 && (
+                <div>
+                  <div className="analytics-title">Top Bowlers</div>
+                  {allBowlersTop.map((bw, i) => (
+                    <div
+                      key={`${bw.name}-${i}`}
+                      className="compare-row"
+                      style={{ gridTemplateColumns: "92px 1fr auto" }}
+                      title={`Overs ${bw.overs} · Economy ${bw.economy}`}
+                    >
+                      <span className="compare-name">{bw.name}</span>
+                      <div className="compare-track">
+                        <div
+                          className={`compare-fill ${i === 0 && bw.wickets > 0 ? "leader" : ""}`}
+                          style={{ width: `${Math.max(10, (bw.wickets / maxWkts) * 100)}%` }}
+                        />
+                      </div>
+                      <span style={{ textAlign: "right", fontWeight: 700, whiteSpace: "nowrap" }}>
+                        {bw.wickets}/{bw.runs} · Eco {bw.economy}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </section>
+
         {[snapshot.innings1, snapshot.innings2]
           .filter((inn) => inn.legalBalls > 0 || inn.runs > 0 || inn.innings === 1)
           .map((inn: InningsSummary) => {
@@ -827,6 +1190,9 @@ const reqRunRate =
               .map(([ov, runs]) => ({ ov: Number(ov), runs: Number(runs) }))
               .sort((a, b) => a.ov - b.ov);
             const maxOverRuns = Math.max(12, ...overEntries.map((o) => o.runs));
+            const totalFours = inn.batters.reduce((s, b) => s + b.fours, 0);
+            const totalSixes = inn.batters.reduce((s, b) => s + b.sixes, 0);
+            const maxStandRuns = Math.max(10, ...(inn.partnerships || []).map((p) => p.runs));
 
             return (
               <section key={inn.innings} className="card" aria-label={`Innings ${inn.innings} scorecard`}>
@@ -887,28 +1253,42 @@ const reqRunRate =
                           <td colSpan={6} style={{ color: "#64748b" }}>No batting data yet</td>
                         </tr>
                       ) : (
-                        inn.batters.map((b) => (
-                          <tr key={b.name}>
-                            <td>
-                              {b.name}
-                              {!b.isOut && <span className="not-out-pill">NOT OUT</span>}
-                            </td>
-                            <td className="num"><strong>{b.runs}</strong></td>
-                            <td className="num">{b.balls}</td>
-                            <td className="num">{b.fours}</td>
-                            <td className="num">{b.sixes}</td>
-                            <td className="num">{b.strikeRate}</td>
-                          </tr>
-                        ))
+                        inn.batters.map((b) => {
+                          const isBattingNow =
+                            inn.innings === currentInnings &&
+                            !b.isOut &&
+                            inn.activeBatter === b.name;
+                          return (
+                            <tr key={b.name} className={isBattingNow ? "row-active" : ""}>
+                              <td>
+                                {isBattingNow && <span className="live-dot-sm" aria-label="On strike" />}
+                                {b.name}
+                                {b.isOut ? (
+                                  <span className="out-pill">OUT</span>
+                                ) : (
+                                  <span className="not-out-pill">NOT OUT</span>
+                                )}
+                              </td>
+                              <td className="num"><strong>{b.runs}</strong></td>
+                              <td className="num">{b.balls}</td>
+                              <td className="num">{b.fours}</td>
+                              <td className="num">{b.sixes}</td>
+                              <td className="num">{b.strikeRate}</td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
                 </div>
 
                 <div className="extras-bar">
-                  <span>Extras: <strong>{inn.extras}</strong></span>
                   <span>
-                    Total: <strong>{inn.runs}/{inn.wickets}</strong> ({inn.overs} ov · RR {inn.runRate.toFixed(2)})
+                    Extras: <strong>{inn.extras}</strong> · Boundaries:{" "}
+                    <strong>{totalFours}×4, {totalSixes}×6</strong>
+                  </span>
+                  <span>
+                    Total: <strong>{inn.runs}/{inn.wickets}</strong> ({inn.overs} · RR {inn.runRate.toFixed(2)})
                   </span>
                 </div>
 
@@ -918,6 +1298,7 @@ const reqRunRate =
                       <tr>
                         <th>Bowler</th>
                         <th className="num">O</th>
+                        <th className="num">M</th>
                         <th className="num">R</th>
                         <th className="num">W</th>
                         <th className="num">Econ</th>
@@ -926,47 +1307,89 @@ const reqRunRate =
                     <tbody>
                       {inn.bowlers.length === 0 ? (
                         <tr>
-                          <td colSpan={5} style={{ color: "#64748b" }}>No bowling data yet</td>
+                          <td colSpan={6} style={{ color: "#64748b" }}>No bowling data yet</td>
                         </tr>
                       ) : (
-                        inn.bowlers.map((bw) => (
-                          <tr key={bw.name}>
-                            <td>{bw.name}</td>
-                            <td className="num">{bw.overs}</td>
-                            <td className="num">{bw.runs}</td>
-                            <td className="num"><strong>{bw.wickets}</strong></td>
-                            <td className="num">{bw.economy}</td>
-                          </tr>
-                        ))
+                        inn.bowlers.map((bw) => {
+                          const isBowlingNow =
+                            inn.innings === currentInnings && inn.activeBowler === bw.name;
+                          return (
+                            <tr key={bw.name} className={isBowlingNow ? "row-active" : ""}>
+                              <td>
+                                {isBowlingNow && <span className="live-dot-sm" aria-label="Current bowler" />}
+                                {bw.name}
+                              </td>
+                              <td className="num">{bw.overs}</td>
+                              <td className="num">{bw.maidens ?? 0}</td>
+                              <td className="num">{bw.runs}</td>
+                              <td className="num"><strong>{bw.wickets}</strong></td>
+                              <td className="num">{bw.economy}</td>
+                            </tr>
+                          );
+                        })
                       )}
                     </tbody>
                   </table>
                 </div>
 
                 {inn.fallOfWickets.length > 0 && (
-                  <div className="card-subtitle" style={{ marginBottom: 0 }}>
+                  <div className="card-subtitle" style={{ marginBottom: 4 }}>
                     <strong>Fall of wickets:</strong>{" "}
                     {inn.fallOfWickets
                       .map((f) => `${f.score} (${f.batsman}, ${f.over})`)
                       .join(" · ")}
                   </div>
                 )}
+
+                {inn.partnerships && inn.partnerships.length > 0 && (
+                  <div className="partnership-list">
+                    <div className="analytics-title" style={{ marginBottom: 2 }}>
+                      <span>Wicket Stands</span>
+                    </div>
+                    {inn.partnerships.map((p) => (
+                      <div key={p.wicketNo} className="partnership-row">
+                        <span
+                          style={{
+                            fontWeight: 600,
+                            color: "#334155",
+                            whiteSpace: "nowrap",
+                            overflow: "hidden",
+                            textOverflow: "ellipsis",
+                          }}
+                        >
+                          Wkt {p.wicketNo}: {p.batter}
+                        </span>
+                        <div className="partnership-track">
+                          <div
+                            className={`partnership-fill ${p.isActive ? "active" : ""}`}
+                            style={{ width: `${Math.max(8, (p.runs / maxStandRuns) * 100)}%` }}
+                          />
+                        </div>
+                        <span style={{ textAlign: "right", fontWeight: 700, fontVariantNumeric: "tabular-nums" }}>
+                          {p.runs} ({p.balls})
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </section>
             );
           })}
       </>
-    ) : (
-      <div className="card empty-state">Scorecard is loading...</div>
     );
+  };
+
   const renderPredict = () => (
     <>
       <section className="card" aria-label="Over predictions">
         <div className="card-title">
           <span>Over {nextPredictOver} Prediction</span>
-          <span className="ball-seq">Inn {currentInnings}</span>
+          <span className={`state-pill ${canPredictThisInnings && !alreadyPredictedNext ? "open" : "locked"}`}>
+            {!canPredictThisInnings ? "Closed" : alreadyPredictedNext ? "Locked" : "Open"}
+          </span>
         </div>
         <p className="card-subtitle">
-          Exact bucket: <strong>+10 pts</strong> · Adjacent: <strong>+3 pts</strong>. Locks when over starts.
+          Inn {currentInnings} · Exact: <strong>+10 pts</strong> · Adjacent: <strong>+3 pts</strong>. Locks when over begins.
         </p>
 
         {predFeedback && (
@@ -996,7 +1419,7 @@ const reqRunRate =
 
         {!user && (
           <p className="card-subtitle" style={{ marginBottom: 0 }}>
-            Sign in to lock your pick and climb the leaderboard.
+            Log in or Sign up to lock your pick and climb the leaderboard.
           </p>
         )}
 
@@ -1020,22 +1443,26 @@ const reqRunRate =
       <section className="card" aria-label="Leaderboard">
         <div className="card-title">
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Trophy size={15} color="#d97706" aria-hidden="true" /> Leaderboard
+            <Trophy size={15} color="#d97706" aria-hidden="true" /> Live Leaderboard
           </span>
         </div>
 
         {leaderboard.length === 0 ? (
           <div className="empty-state">No scored predictions yet. Be first on the board!</div>
         ) : (
-          leaderboard.map((entry) => (
-            <div key={entry.userId} className="list-row">
-              <span>
-                <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
-                <strong>{entry.name}</strong>
-              </span>
-              <strong style={{ color: "#059669" }}>{entry.points} pts</strong>
-            </div>
-          ))
+          leaderboard.map((entry) => {
+            const isMe = user?.id === entry.userId;
+            return (
+              <div key={entry.userId} className={`list-row ${isMe ? "me" : ""}`}>
+                <span>
+                  <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
+                  <strong>{entry.name}</strong>
+                  {isMe && <span className="not-out-pill">YOU</span>}
+                </span>
+                <strong style={{ color: "#059669" }}>{entry.points} pts</strong>
+              </div>
+            );
+          })
         )}
       </section>
     </>
@@ -1059,12 +1486,20 @@ const reqRunRate =
         {chatMessages.length === 0 ? (
           <div className="empty-state">Quiet stands so far — drop the first cheer!</div>
         ) : (
-          chatMessages.map((msg) => (
-            <div key={msg.id} className="chat-msg">
-              <div className="chat-author">{msg.user_name}</div>
-              <div>{msg.text}</div>
-            </div>
-          ))
+          chatMessages.map((msg) => {
+            const isOwn = user?.id === msg.user_id;
+            return (
+              <div key={msg.id} className={`chat-msg ${isOwn ? "own" : "other"}`}>
+                <div className="chat-meta">
+                  <span className="chat-author" style={{ marginBottom: 0 }}>
+                    {isOwn ? "You" : msg.user_name}
+                  </span>
+                  <span className="chat-time">{formatChatTime(msg.created_at)}</span>
+                </div>
+                <div>{msg.text}</div>
+              </div>
+            );
+          })
         )}
         <div ref={chatEndRef} />
       </div>
@@ -1073,7 +1508,7 @@ const reqRunRate =
         <input
           type="text"
           className="text-input"
-          placeholder={user ? "Cheer for your team..." : "Sign in to chat..."}
+          placeholder={user ? "Cheer for your team..." : "Log in to chat..."}
           value={chatInput}
           onChange={(e) => setChatInput(e.target.value)}
           maxLength={400}
@@ -1081,7 +1516,7 @@ const reqRunRate =
         />
         <button type="submit" className="send-btn" disabled={chatBusy}>
           <Send size={14} aria-hidden="true" />
-          <span>Send</span>
+          <span>{chatBusy ? "..." : "Send"}</span>
         </button>
       </form>
     </section>
@@ -1111,6 +1546,27 @@ const reqRunRate =
           </button>
         ))}
       </div>
+
+      {askError && (
+        <div
+          className="banner error"
+          role="alert"
+          style={{ justifyContent: "space-between", padding: "8px 11px", fontSize: "0.78rem" }}
+        >
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <AlertTriangle size={14} aria-hidden="true" />
+            <span>{askError}</span>
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss voice or AI error"
+            onClick={() => setAskError(null)}
+            style={{ background: "none", border: "none", cursor: "pointer", padding: 2 }}
+          >
+            <X size={13} />
+          </button>
+        </div>
+      )}
 
       <form
         className="input-row"
@@ -1144,13 +1600,24 @@ const reqRunRate =
       </form>
 
       <div className="chat-box" style={{ marginTop: 12, marginBottom: 0 }}>
-        {askHistory.length === 0 ? (
+        {askBusy && (
+          <div className="chat-msg other">
+            <div className="chat-author">Match Analyst AI</div>
+            <div className="typing-dots" aria-label="AI is thinking">
+              <span />
+              <span />
+              <span />
+            </div>
+          </div>
+        )}
+        {askHistory.length === 0 && !askBusy ? (
           <div className="empty-state">Tap any question chip above or speak with the mic!</div>
         ) : (
           askHistory.map((item, idx) => (
-            <div key={idx} className="chat-msg">
+            <div key={idx} className="chat-msg other" style={{ maxWidth: "100%" }}>
               <div className="chat-author">{item.q}</div>
               <div style={{ lineHeight: 1.48 }}>{item.a}</div>
+              {item.ctx && <div className="ask-context-foot">{item.ctx}</div>}
             </div>
           ))
         )}
@@ -1168,17 +1635,17 @@ const reqRunRate =
       <header className="topbar">
         <div className="brand">
           <div className="brand-dot" aria-hidden="true">
-         <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
-           <circle cx="12" cy="12" r="9.2" stroke="#ffffff" strokeWidth="1.9" />
-           <path
-             d="M7.4 5.3c2.8 4.2 2.8 9.2 0 13.4M16.6 5.3c-2.8 4.2-2.8 9.2 0 13.4"
-             stroke="#a7f3d0"
-             strokeWidth="1.8"
-             strokeLinecap="round"
-           />
-           <circle cx="12" cy="12" r="1.9" fill="#ffffff" />
-         </svg>
-       </div>
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none">
+              <circle cx="12" cy="12" r="9.2" stroke="#ffffff" strokeWidth="1.9" />
+              <path
+                d="M7.4 5.3c2.8 4.2 2.8 9.2 0 13.4M16.6 5.3c-2.8 4.2-2.8 9.2 0 13.4"
+                stroke="#a7f3d0"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+              />
+              <circle cx="12" cy="12" r="1.9" fill="#ffffff" />
+            </svg>
+          </div>
           <span>Krikbuzz Live</span>
           <span className="brand-sub">Real-Time AI Match Centre</span>
         </div>
@@ -1204,71 +1671,71 @@ const reqRunRate =
           </button>
 
           {user ? (
-         <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-           <span
-             className="status-pill"
-             style={{
-               textTransform: "none",
-               letterSpacing: 0,
-               padding: "4px 11px 4px 5px",
-               fontSize: "0.78rem",
-               color: "#0f172a",
-             }}
-           >
-             <span
-               style={{
-                 width: 22,
-                 height: 22,
-                 borderRadius: "999px",
-                 background: "linear-gradient(135deg, #10b981, #047857)",
-                 color: "#fff",
-                 display: "inline-grid",
-                 placeItems: "center",
-                 fontSize: "0.7rem",
-                 fontWeight: 800,
-               }}
-             >
-               {user.name.charAt(0).toUpperCase()}
-             </span>
-             <span>{user.name.split(" ")[0]}</span>
-           </span>
-           <button
-             type="button"
-             className="icon-btn"
-             onClick={handleLogout}
-             aria-label="Log out"
-             title="Log out"
-           >
-             <LogOut size={14} />
-           </button>
-         </div>
-       ) : (
-         <>
-           <button
-             type="button"
-             className="auth-btn"
-             onClick={() => {
-               setAuthMode("login");
-               setAuthError(null);
-               setShowAuthModal(true);
-             }}
-           >
-             <LogIn size={14} />
-             <span>Log In</span>
-           </button>
-           <button
-             type="button"
-             className="auth-btn primary"
-             onClick={() => {
-               setAuthMode("signup");
-               setAuthError(null);
-               setShowAuthModal(true);
-             }}
-           >
-             <span>Sign Up</span>
-           </button>
-         </>
-       )}
+            <div style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <span
+                className="status-pill"
+                style={{
+                  textTransform: "none",
+                  letterSpacing: 0,
+                  padding: "4px 11px 4px 5px",
+                  fontSize: "0.78rem",
+                  color: "#0f172a",
+                }}
+              >
+                <span
+                  style={{
+                    width: 22,
+                    height: 22,
+                    borderRadius: "999px",
+                    background: "linear-gradient(135deg, #10b981, #047857)",
+                    color: "#fff",
+                    display: "inline-grid",
+                    placeItems: "center",
+                    fontSize: "0.7rem",
+                    fontWeight: 800,
+                  }}
+                >
+                  {user.name.charAt(0).toUpperCase()}
+                </span>
+                <span>{user.name.split(" ")[0]}</span>
+              </span>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={handleLogout}
+                aria-label="Log out"
+                title="Log out"
+              >
+                <LogOut size={14} />
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="auth-btn"
+                onClick={() => {
+                  setAuthMode("login");
+                  setAuthError(null);
+                  setShowAuthModal(true);
+                }}
+              >
+                <LogIn size={14} />
+                <span>Log In</span>
+              </button>
+              <button
+                type="button"
+                className="auth-btn primary"
+                onClick={() => {
+                  setAuthMode("signup");
+                  setAuthError(null);
+                  setShowAuthModal(true);
+                }}
+              >
+                <span>Sign Up</span>
+              </button>
+            </>
+          )}
         </div>
       </header>
 
@@ -1316,19 +1783,35 @@ const reqRunRate =
             <div className="score-row">
               <div>
                 <div className="team-label">{scoreboard?.battingTeam || "Loading match..."}</div>
-                <div className="big-score">
+                <div key={scorePopKey} className={`big-score ${scorePopKey > 0 ? "score-pop" : ""}`}>
                   {scoreboard ? `${scoreboard.runs}/${scoreboard.wickets}` : "--/-"}
                   <span className="big-overs">({scoreboard?.overs ?? "0.0"} ov)</span>
                 </div>
                 {runsNeeded !== null && (
-                <div style={{ fontSize: "0.78rem", color: "#d1fae5", marginTop: 6, fontWeight: 600 }}>
-                  {runsNeeded === 0
-                    ? "Target chased!"
-                    : ballsRemaining === 0
-                    ? "Innings complete"
-                    : `Need ${runsNeeded} runs in ${ballsRemaining} balls · RRR ${reqRunRate}`}
-                </div>
-              )}
+                  <div style={{ fontSize: "0.78rem", color: "#d1fae5", marginTop: 6, fontWeight: 600 }}>
+                    {runsNeeded === 0
+                      ? "Target chased!"
+                      : ballsRemaining === 0
+                      ? "Innings complete"
+                      : `Need ${runsNeeded} runs in ${ballsRemaining} balls · RRR ${reqRunRate.toFixed(2)}`}
+                  </div>
+                )}
+                {(heroBatter || heroBowler) && (
+                  <div className="hero-players">
+                    {heroBatter && (
+                      <span className="hero-player-chip">
+                        <span className="role-tag">ON STRIKE</span>
+                        <strong>{heroBatter}</strong>
+                      </span>
+                    )}
+                    {heroBowler && (
+                      <span className="hero-player-chip">
+                        <span className="role-tag">BOWL</span>
+                        <strong>{heroBowler}</strong>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
             </div>
           </div>
@@ -1367,11 +1850,12 @@ const reqRunRate =
             )}
           </div>
         </div>
+
         {matchInsight && matchInsight.mode === "winprob" && (
           <div className="insight-strip" aria-label="Live win probability">
             <div className="insight-head">
-              <span className="insight-tag">Live Win Probability</span>
-              <span>Deterministic Match Model</span>
+              <span className="insight-tag">Estimated Win Probability</span>
+              <span>Match Model</span>
             </div>
             <div className="winprob-track">
               <div className="winprob-fill-chase" style={{ width: `${matchInsight.chasePct}%` }} />
@@ -1380,6 +1864,9 @@ const reqRunRate =
             <div className="winprob-labels">
               <span>{matchInsight.battingTeam} {matchInsight.chasePct}%</span>
               <span>{matchInsight.defendPct}% {matchInsight.bowlingTeam}</span>
+            </div>
+            <div className="insight-disclaimer">
+              Estimated probability from live match model (CRR, RRR &amp; wickets in hand) — not a guaranteed outcome.
             </div>
           </div>
         )}
@@ -1400,7 +1887,6 @@ const reqRunRate =
           </div>
         )}
       </section>
-
 
       {/* DESKTOP: 2-Column Side-by-Side Pro Dashboard */}
       {isDesktop ? (
@@ -1467,7 +1953,6 @@ const reqRunRate =
           </aside>
         </main>
       ) : (
-        /* MOBILE: Crisp Single-Column 5-Tab Layout */
         <main>
           <nav className="tabs cols-5" role="tablist" aria-label="Match sections">
             <button

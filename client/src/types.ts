@@ -35,10 +35,19 @@ export interface BowlerStats {
   name: string;
   legalBalls: number;
   overs: string;
+  maidens?: number;
   runs: number;
   wickets: number;
   economy: number;
 }
+export interface PartnershipStats {
+  wicketNo: number;
+  batter: string;
+  runs: number;
+  balls: number;
+  isActive: boolean;
+}
+
 
 export interface InningsSummary {
   innings: number;
