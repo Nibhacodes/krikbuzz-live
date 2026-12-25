@@ -28,23 +28,33 @@ export async function getLeaderboardData(matchId: string) {
        u.id AS "userId",
        u.name,
        COALESCE(SUM(p.points), 0)::int AS points,
-       COUNT(p.id)::int AS "predictionsCount"
+       COUNT(p.id)::int AS "predictionsCount",
+       COUNT(*) FILTER (WHERE p.scored = TRUE)::int AS "scoredCount",
+       COUNT(*) FILTER (WHERE p.scored = TRUE AND p.points = 10)::int AS "correctCount"
      FROM predictions p
      JOIN users u ON u.id = p.user_id
      WHERE p.match_id = $1
      GROUP BY u.id, u.name
-     ORDER BY points DESC, "predictionsCount" ASC, u.name ASC
+     ORDER BY points DESC, "correctCount" DESC, "predictionsCount" ASC, u.name ASC
      LIMIT 50`,
     [matchId]
   );
 
-  return result.rows.map((row, idx) => ({
-    rank: idx + 1,
-    userId: row.userId as number,
-    name: row.name as string,
-    points: row.points as number,
-    predictionsCount: row.predictionsCount as number,
-  }));
+  return result.rows.map((row, idx) => {
+    const scoredCount = row.scoredCount as number;
+    const correctCount = row.correctCount as number;
+    const accuracy = scoredCount > 0 ? Math.round((correctCount / scoredCount) * 100) : 0;
+    return {
+      rank: idx + 1,
+      userId: row.userId as number,
+      name: row.name as string,
+      points: row.points as number,
+      predictionsCount: row.predictionsCount as number,
+      scoredCount,
+      correctCount,
+      accuracy,
+    };
+  });
 }
 
 // Called automatically when the 6th legal ball of an over finishes!
@@ -162,14 +172,40 @@ router.get("/:id/predictions/me", requireAuth, async (req: AuthRequest, res: Res
     const cycle = matchRes.rows[0].cycle;
 
     const result = await pool.query(
-      `SELECT id, innings, over_num AS over, bucket, points, scored, created_at
-       FROM predictions
-       WHERE match_id = $1 AND user_id = $2 AND cycle = $3
-       ORDER BY innings ASC, over_num ASC`,
+      `SELECT
+         p.id,
+         p.innings,
+         p.over_num AS over,
+         p.bucket,
+         p.points,
+         p.scored,
+         p.created_at,
+         CASE
+           WHEN p.scored = TRUE THEN (
+             SELECT COALESCE(SUM(b.runs + b.extras), 0)::int
+             FROM balls b
+             WHERE b.match_id = p.match_id
+               AND b.cycle = p.cycle
+               AND b.innings = p.innings
+               AND b.over_num = p.over_num
+           )
+           ELSE NULL
+         END AS "actualRuns"
+       FROM predictions p
+       WHERE p.match_id = $1 AND p.user_id = $2 AND p.cycle = $3
+       ORDER BY p.innings ASC, p.over_num ASC`,
       [matchId, userId, cycle]
     );
 
-    res.json({ predictions: result.rows });
+    const predictions = result.rows.map((row) => ({
+      ...row,
+      actualBucket:
+        row.actualRuns !== null && row.actualRuns !== undefined
+          ? getBucketForRuns(Number(row.actualRuns))
+          : null,
+    }));
+
+    res.json({ predictions });
   } catch (err) {
     console.error("GET /predictions/me error:", err);
     res.status(500).json({ error: "Internal server error" });

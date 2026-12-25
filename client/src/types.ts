@@ -108,6 +108,9 @@ export interface LeaderboardEntry {
   name: string;
   points: number;
   predictionsCount: number;
+  scoredCount?: number;
+  correctCount?: number;
+  accuracy?: number;
 }
 
 export interface PredictionItem {
@@ -117,6 +120,8 @@ export interface PredictionItem {
   bucket: Bucket;
   points: number;
   scored: boolean;
+  actualRuns?: number | null;
+  actualBucket?: Bucket | null;
 }
 
 export interface ChatMessage {

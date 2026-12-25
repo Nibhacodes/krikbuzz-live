@@ -934,7 +934,9 @@ export default function App() {
             <div style={{ display: "inline-flex", alignItems: "center", flexWrap: "wrap", gap: 4 }}>
               <span className="summary-badge">
                 <Sparkles size={11} aria-hidden="true" />
-                AI Highlights
+                {scoreboard && summaries[0].cycle < scoreboard.cycle
+                  ? `Last Match #${summaries[0].cycle} · Inn ${summaries[0].innings}`
+                  : `Completed · Inn ${summaries[0].innings}`}
               </span>
               <strong style={{ fontSize: "0.94rem", color: "#0f172a" }}>
                 {summaries[0].battingTeam}
@@ -955,7 +957,7 @@ export default function App() {
           </div>
 
           <div className="summary-foot">
-            Grounded strictly in verified match statistics · Innings {summaries[0].innings}
+            Verified DB stats · Updated {formatChatTime(summaries[0].createdAt)} · Current live: {scoreboard?.battingTeam || "—"} Inn {scoreboard?.innings ?? 1}
           </div>
         </section>
       )}
@@ -1410,94 +1412,140 @@ export default function App() {
     );
   };
 
-  const renderPredict = () => (
-    <>
-      <section className="card" aria-label="Over predictions">
-        <div className="card-title">
-          <span>Over {nextPredictOver} Prediction</span>
-          <span className={`state-pill ${canPredictThisInnings && !alreadyPredictedNext ? "open" : "locked"}`}>
-            {!canPredictThisInnings ? "Closed" : alreadyPredictedNext ? "Locked" : "Open"}
-          </span>
-        </div>
-        <p className="card-subtitle">
-          Inn {currentInnings} · Exact: <strong>+10 pts</strong> · Adjacent: <strong>+3 pts</strong>. Locks when over begins.
-        </p>
+  const renderPredict = () => {
+    const myNextPick = myPredictions.find(
+      (p) => p.innings === currentInnings && p.over === nextPredictOver
+    );
+    const ballsLeftInCurrentOver = scoreboard ? 6 - (scoreboard.legalBalls % 6) : 6;
+    const statusLabel = !canPredictThisInnings
+      ? "LOCKED"
+      : myNextPick
+      ? myNextPick.scored
+        ? "COMPLETED"
+        : "SUBMITTED"
+      : "OPEN";
+    const statusCls = statusLabel.toLowerCase();
 
-        {predFeedback && (
-          <div className={`banner ${predFeedback.type === "success" ? "success" : "error"}`}>
-            {predFeedback.type === "success" ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
-            <span>{predFeedback.text}</span>
+    return (
+      <>
+        <section className="card" aria-label="Over predictions">
+          <div className="card-title">
+            <span>Over {nextPredictOver} Prediction</span>
+            <span className={`state-pill ${statusCls}`}>{statusLabel}</span>
           </div>
-        )}
-
-        {!canPredictThisInnings ? (
-          <div className="empty-state">Final over in progress. Next innings opens shortly!</div>
-        ) : (
-          <div className="bucket-grid">
-            {(["0-5", "6-10", "11+"] as Bucket[]).map((bucket) => (
-              <button
-                key={bucket}
-                type="button"
-                className="bucket-btn"
-                disabled={predBusy || alreadyPredictedNext}
-                onClick={() => void handlePredict(bucket)}
-              >
-                {bucket}
-              </button>
-            ))}
-          </div>
-        )}
-
-        {!user && (
-          <p className="card-subtitle" style={{ marginBottom: 0 }}>
-            Log in or Sign up to lock your pick and climb the leaderboard.
+          <p className="card-subtitle" style={{ marginBottom: 8 }}>
+            Innings {currentInnings} · Exact: <strong>+10 pts</strong> · Adjacent: <strong>+3 pts</strong> · One pick per over.
           </p>
-        )}
 
-        {myPredictions.length > 0 && (
-          <div style={{ marginTop: 12 }}>
-            <div className="team-label" style={{ marginBottom: 6 }}>Your Picks</div>
-            {myPredictions.map((p) => (
-              <div key={p.id} className="list-row">
-                <span>
-                  Inn {p.innings} · Ov {p.over} — <strong>{p.bucket}</strong>
-                </span>
-                <span style={{ color: p.scored ? "#059669" : "#d97706", fontWeight: 700 }}>
-                  {p.scored ? `+${p.points} pts` : "Pending"}
-                </span>
-              </div>
-            ))}
+          {canPredictThisInnings && (
+            <div className="pred-countdown">
+              {myNextPick
+                ? `Pick saved: ${myNextPick.bucket} runs · Waiting for over to finish`
+                : currentOverStarted
+                ? `Locks in ${ballsLeftInCurrentOver} legal ball${ballsLeftInCurrentOver !== 1 ? "s" : ""}`
+                : "Locks when first ball is bowled"}
+            </div>
+          )}
+
+          {predFeedback && (
+            <div className={`banner ${predFeedback.type === "success" ? "success" : "error"}`}>
+              {predFeedback.type === "success" ? <CheckCircle2 size={15} /> : <AlertTriangle size={15} />}
+              <span>{predFeedback.text}</span>
+            </div>
+          )}
+
+          {!canPredictThisInnings ? (
+            <div className="empty-state">Final over in progress. Next innings opens shortly!</div>
+          ) : (
+            <div className="bucket-grid">
+              {(["0-5", "6-10", "11+"] as Bucket[]).map((bucket) => {
+                const isSelected = myNextPick?.bucket === bucket;
+                return (
+                  <button
+                    key={bucket}
+                    type="button"
+                    className={`bucket-btn ${isSelected ? "selected" : ""}`}
+                    disabled={predBusy || alreadyPredictedNext}
+                    onClick={() => void handlePredict(bucket)}
+                  >
+                    {bucket}
+                    {isSelected ? " ✓" : ""}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!user && (
+            <p className="card-subtitle" style={{ marginBottom: 0 }}>
+              Log in or Sign up to lock your pick and climb the leaderboard.
+            </p>
+          )}
+
+          {myPredictions.length > 0 && (
+            <div style={{ marginTop: 12 }}>
+              <div className="team-label" style={{ marginBottom: 6, color: "#0f172a" }}>Your Picks (This Match)</div>
+              {myPredictions.map((p) => (
+                <div key={p.id} className="list-row" style={{ alignItems: "flex-start" }}>
+                  <div>
+                    <div>
+                      Inn {p.innings} · Ov {p.over} — <strong>{p.bucket}</strong>
+                    </div>
+                    {p.scored && p.actualRuns !== null && p.actualRuns !== undefined && (
+                      <span className="lb-meta">
+                        Actual: {p.actualRuns} runs ({p.actualBucket}) · COMPLETED
+                      </span>
+                    )}
+                    {!p.scored && <span className="lb-meta">Status: SUBMITTED</span>}
+                  </div>
+                  <span style={{ color: p.scored ? (p.points > 0 ? "#059669" : "#64748b") : "#1d4ed8", fontWeight: 800 }}>
+                    {p.scored ? `+${p.points} pts` : "Pending"}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        <section className="card" aria-label="Leaderboard">
+          <div className="card-title">
+            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+              <Trophy size={15} color="#d97706" aria-hidden="true" /> Live Leaderboard
+            </span>
+            <span className="ball-seq">All-time DB</span>
           </div>
-        )}
-      </section>
 
-      <section className="card" aria-label="Leaderboard">
-        <div className="card-title">
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-            <Trophy size={15} color="#d97706" aria-hidden="true" /> Live Leaderboard
-          </span>
-        </div>
-
-        {leaderboard.length === 0 ? (
-          <div className="empty-state">No scored predictions yet. Be first on the board!</div>
-        ) : (
-          leaderboard.map((entry) => {
-            const isMe = user?.id === entry.userId;
-            return (
-              <div key={entry.userId} className={`list-row ${isMe ? "me" : ""}`}>
-                <span>
-                  <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
-                  <strong>{entry.name}</strong>
-                  {isMe && <span className="not-out-pill">YOU</span>}
-                </span>
-                <strong style={{ color: "#059669" }}>{entry.points} pts</strong>
-              </div>
-            );
-          })
-        )}
-      </section>
-    </>
-  );
+          {leaderboard.length === 0 ? (
+            <div className="empty-state">No scored predictions yet. Be first on the board!</div>
+          ) : (
+            leaderboard.map((entry) => {
+              const isMe = user?.id === entry.userId;
+              const acc = entry.accuracy ?? 0;
+              const correct = entry.correctCount ?? 0;
+              const scored = entry.scoredCount ?? 0;
+              return (
+                <div key={entry.userId} className={`list-row ${isMe ? "me" : ""}`}>
+                  <div style={{ display: "flex", alignItems: "center" }}>
+                    <span className={`rank-badge ${entry.rank <= 3 ? "top" : ""}`}>{entry.rank}</span>
+                    <div>
+                      <strong>{entry.name}</strong>
+                      {isMe && <span className="not-out-pill">YOU</span>}
+                      <span className="lb-meta">
+                        {correct}/{scored} exact · {acc}% accuracy
+                      </span>
+                    </div>
+                  </div>
+                  <strong style={{ color: "#059669", fontVariantNumeric: "tabular-nums" }}>
+                    {entry.points} pts
+                  </strong>
+                </div>
+              );
+            })
+          )}
+        </section>
+      </>
+    );
+  };
 
   const renderChat = () => (
     <section className="card" aria-label="Fan chat">
