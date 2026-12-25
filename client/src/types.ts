@@ -40,6 +40,7 @@ export interface BowlerStats {
   wickets: number;
   economy: number;
 }
+
 export interface PartnershipStats {
   wicketNo: number;
   batter: string;
@@ -47,7 +48,6 @@ export interface PartnershipStats {
   balls: number;
   isActive: boolean;
 }
-
 
 export interface InningsSummary {
   innings: number;
@@ -59,9 +59,12 @@ export interface InningsSummary {
   overs: string;
   runRate: number;
   extras: number;
+  activeBatter?: string | null;
+  activeBowler?: string | null;
   overTotals: Record<number, number>;
   batters: BatterStats[];
   bowlers: BowlerStats[];
+  partnerships?: PartnershipStats[];
   fallOfWickets: { wicket: number; score: string; over: string; batsman: string }[];
 }
 
