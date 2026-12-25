@@ -73,7 +73,59 @@ function formatBallOver(ball: BallItem): string {
   }
   return `${ball.over - 1}.${ball.ballInOver}`;
 }
+function computeMatchInsight(scoreboard: Scoreboard | null) {
+  if (!scoreboard) return null;
+  const totalBalls = scoreboard.oversLimit * 6;
+  const ballsLeft = Math.max(0, totalBalls - scoreboard.legalBalls);
+  const wicketsInHand = Math.max(0, 6 - scoreboard.wickets);
 
+  // Innings 1 -> Projected score + innings progress
+  if (scoreboard.innings === 1 || scoreboard.target === null) {
+    const progressPct = Math.min(100, Math.round((scoreboard.legalBalls / totalBalls) * 100));
+    const wicketFactor = Math.max(0.65, 1 - scoreboard.wickets * 0.06);
+    const projected =
+      scoreboard.legalBalls > 0
+        ? Math.max(
+            scoreboard.runs,
+            Math.round(
+              scoreboard.runs +
+                ballsLeft * (scoreboard.runs / scoreboard.legalBalls) * wicketFactor
+            )
+          )
+        : 0;
+    return {
+      mode: "projected" as const,
+      progressPct,
+      projected,
+      wicketsInHand,
+      ballsLeft,
+    };
+  }
+
+  // Innings 2 -> Live deterministic Win Probability (logistic model)
+  const runsNeeded = Math.max(0, scoreboard.target - scoreboard.runs);
+  let chasePct = 50;
+  if (runsNeeded === 0) {
+    chasePct = 100;
+  } else if (ballsLeft === 0 || wicketsInHand === 0) {
+    chasePct = 0;
+  } else {
+    const crr = scoreboard.legalBalls > 0 ? scoreboard.runs / (scoreboard.legalBalls / 6) : 0;
+    const rrr = runsNeeded / (ballsLeft / 6);
+    const rateDiff = crr - rrr;
+    const wicketBonus = (wicketsInHand - 3) * 0.35;
+    const sigmoid = 1 / (1 + Math.exp(-(rateDiff * 0.28 + wicketBonus)));
+    chasePct = Math.min(97, Math.max(3, Math.round(sigmoid * 100)));
+  }
+
+  return {
+    mode: "winprob" as const,
+    chasePct,
+    defendPct: 100 - chasePct,
+    battingTeam: scoreboard.battingTeam,
+    bowlingTeam: scoreboard.bowlingTeam,
+  };
+}
 export default function App() {
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" ? window.matchMedia("(min-width: 920px)").matches : false
@@ -90,6 +142,44 @@ export default function App() {
   const [snapshot, setSnapshot] = useState<MatchSnapshot | null>(null);
   const [scoreboard, setScoreboard] = useState<Scoreboard | null>(null);
   const [balls, setBalls] = useState<BallItem[]>([]);
+  const [feedPaused, setFeedPaused] = useState(false);
+  const [queuedBalls, setQueuedBalls] = useState<BallItem[]>([]);
+  const feedPausedRef = useRef(false);
+
+  useEffect(() => {
+    feedPausedRef.current = feedPaused;
+  }, [feedPaused]);
+
+  // Clicking a wicket notification switches straight to Live Feed
+  useEffect(() => {
+    const onSwMessage = (event: MessageEvent) => {
+      if (event.data?.type === "OPEN_LIVE_FEED") {
+        setMainTab("feed");
+        setMobileTab("feed");
+        window.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    };
+    navigator.serviceWorker?.addEventListener("message", onSwMessage);
+    return () => {
+      navigator.serviceWorker?.removeEventListener("message", onSwMessage);
+    };
+  }, []);
+
+  function resumeLiveFeed() {
+    setFeedPaused(false);
+    setQueuedBalls((queued) => {
+      if (queued.length > 0) {
+        setBalls((prev) => {
+          const map = new Map<number, BallItem>();
+          for (const b of [...queued, ...prev]) map.set(b.seq, b);
+          return Array.from(map.values())
+            .sort((a, b) => b.seq - a.seq)
+            .slice(0, 40);
+        });
+      }
+      return [];
+    });
+  }
   const [summaries, setSummaries] = useState<StoredSummary[]>([]);
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [myPredictions, setMyPredictions] = useState<PredictionItem[]>([]);
@@ -183,13 +273,23 @@ export default function App() {
     try {
       const reg = await navigator.serviceWorker?.ready;
       if (reg) {
-        await reg.showNotification(title, { body, icon: "/icon.svg" });
+        await reg.showNotification(title, {
+          body,
+          icon: "/icon.svg",
+          data: { url: "/" },
+        });
         return;
       }
     } catch {
-      // Fallback
+      // Fallback to in-tab Notification API
     }
-    new Notification(title, { body, icon: "/icon.svg" });
+    const n = new Notification(title, { body, icon: "/icon.svg" });
+    n.onclick = () => {
+      window.focus();
+      setMainTab("feed");
+      setMobileTab("feed");
+      n.close();
+    };
   }
 
   async function toggleWicketNotifications() {
@@ -324,14 +424,20 @@ export default function App() {
               );
             }
 
-            setBalls((prev) => {
-              if (prev.some((b) => b.seq === incoming.seq)) return prev;
-              const next = [incoming, ...prev]
-                .sort((a, b) => b.seq - a.seq)
-                .slice(0, 40);
-              saveOfflineSnapshot(snapshotRef.current, next);
-              return next;
-            });
+            if (feedPausedRef.current) {
+              setQueuedBalls((prev) =>
+                prev.some((b) => b.seq === incoming.seq) ? prev : [incoming, ...prev]
+              );
+            } else {
+              setBalls((prev) => {
+                if (prev.some((b) => b.seq === incoming.seq)) return prev;
+                const next = [incoming, ...prev]
+                  .sort((a, b) => b.seq - a.seq)
+                  .slice(0, 40);
+                saveOfflineSnapshot(snapshotRef.current, next);
+                return next;
+              });
+            }
 
             if (msg.scoreboard) {
               triggerFlash(incoming);
@@ -340,10 +446,12 @@ export default function App() {
               }
             }
           } else if (msg.type === "commentary") {
+            const text = String(msg.commentary || "");
             setBalls((prev) =>
-              prev.map((b) =>
-                b.seq === msg.seq ? { ...b, commentary: String(msg.commentary || "") } : b
-              )
+              prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: text } : b))
+            );
+            setQueuedBalls((prev) =>
+              prev.map((b) => (b.seq === msg.seq ? { ...b, commentary: text } : b))
             );
           } else if (msg.type === "leaderboard" && Array.isArray(msg.leaderboard)) {
             setLeaderboard(msg.leaderboard);
@@ -544,27 +652,64 @@ export default function App() {
         .webkitSpeechRecognition;
 
     if (!SpeechCtor) {
-      setErrorMsg("Voice input is supported in Chrome / Edge browsers.");
+      setErrorMsg("Voice Ask works in Google Chrome or Microsoft Edge.");
       return;
     }
 
-    const recognition = new SpeechCtor();
-    recognition.lang = "en-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    recognitionRef.current = recognition;
+    try {
+      const recognition = new SpeechCtor();
+      recognition.lang = "en-IN";
+      recognition.interimResults = true; // Shows words LIVE as you speak!
+      recognition.maxAlternatives = 1;
+      recognitionRef.current = recognition;
 
-    setListening(true);
-    recognition.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript || "";
-      if (transcript) {
-        setAskInput(transcript);
-        void submitQuestion(transcript);
-      }
-    };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
-    recognition.start();
+      let finalTranscript = "";
+      setErrorMsg(null);
+      setAskInput("");
+      setListening(true);
+
+      recognition.onresult = (event: any) => {
+        let interim = "";
+        for (let i = event.resultIndex; i < event.results.length; i++) {
+          const text = event.results[i][0]?.transcript || "";
+          if (event.results[i].isFinal) {
+            finalTranscript += text;
+          } else {
+            interim += text;
+          }
+        }
+        setAskInput((finalTranscript + interim).trim());
+      };
+
+      recognition.onerror = (event: any) => {
+        setListening(false);
+        const code = event?.error;
+        if (code === "not-allowed" || code === "service-not-allowed") {
+          setErrorMsg("Microphone permission blocked — allow mic from the browser address bar.");
+        } else if (code === "no-speech") {
+          setErrorMsg("No speech detected. Tap the mic and speak clearly.");
+        } else if (code === "audio-capture") {
+          setErrorMsg("No microphone found on this device.");
+        } else if (code === "network") {
+          setErrorMsg("Voice recognition needs a stable internet connection.");
+        } else if (code !== "aborted") {
+          setErrorMsg(`Voice error (${code || "unknown"}). Please try typing or retry.`);
+        }
+      };
+
+      recognition.onend = () => {
+        setListening(false);
+        const spoken = finalTranscript.trim();
+        if (spoken) {
+          void submitQuestion(spoken);
+        }
+      };
+
+      recognition.start();
+    } catch {
+      setListening(false);
+      setErrorMsg("Could not start microphone. Please check browser permissions.");
+    }
   }
 
   const latestCycleBalls = balls.filter(
@@ -581,6 +726,7 @@ const reqRunRate =
   runsNeeded !== null && ballsRemaining > 0
     ? (runsNeeded / (ballsRemaining / 6)).toFixed(2)
     : "0.00";
+    const matchInsight = computeMatchInsight(scoreboard);
 
   // Reusable Panel Renderers (mounted ONLY once via isDesktop!)
   const renderFeed = () => (
@@ -609,17 +755,42 @@ const reqRunRate =
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <Radio size={15} color="#059669" aria-hidden="true" /> Live Commentary
           </span>
-          <span className="ball-seq">{balls.length} balls</span>
+          <div className="feed-controls">
+            <span className="ball-seq">{balls.length} balls</span>
+            <button
+              type="button"
+              className={`pause-btn ${feedPaused ? "paused" : ""}`}
+              onClick={() => (feedPaused ? resumeLiveFeed() : setFeedPaused(true))}
+            >
+              {feedPaused ? "▶ Resume" : "⏸ Pause"}
+            </button>
+          </div>
         </div>
+
+        {feedPaused && queuedBalls.length > 0 && (
+          <button type="button" className="new-balls-pill" onClick={resumeLiveFeed}>
+            ↓ {queuedBalls.length} new ball{queuedBalls.length > 1 ? "s" : ""} · Jump to Live
+          </button>
+        )}
 
         {balls.length === 0 ? (
           <div className="empty-state">Waiting for live deliveries from the match simulator...</div>
         ) : (
           <div className="feed-list">
-            {balls.map((ball) => {
+            {balls.map((ball, idx) => {
               const chip = getChipInfo(ball);
+              const rowAccent = ball.isWicket
+                ? "accent-wicket"
+                : ball.runs === 6
+                ? "accent-six"
+                : ball.runs === 4
+                ? "accent-four"
+                : "";
               return (
-                <article key={ball.seq} className="ball-row">
+                <article
+                  key={ball.seq}
+                  className={`ball-row ${rowAccent} ${idx === 0 && !feedPaused ? "is-new" : ""}`}
+                >
                   <span className={`ball-chip ${chip.cls}`}>{chip.label}</span>
                   <div className="ball-body">
                     <div className="ball-head">
@@ -951,7 +1122,7 @@ const reqRunRate =
         <input
           type="text"
           className="text-input"
-          placeholder="Ask stats or tap mic..."
+          placeholder={listening ? "Listening... speak now" : "Ask stats or tap mic..."}
           value={askInput}
           onChange={(e) => setAskInput(e.target.value)}
           maxLength={300}
@@ -1196,7 +1367,40 @@ const reqRunRate =
             )}
           </div>
         </div>
+        {matchInsight && matchInsight.mode === "winprob" && (
+          <div className="insight-strip" aria-label="Live win probability">
+            <div className="insight-head">
+              <span className="insight-tag">Live Win Probability</span>
+              <span>Deterministic Match Model</span>
+            </div>
+            <div className="winprob-track">
+              <div className="winprob-fill-chase" style={{ width: `${matchInsight.chasePct}%` }} />
+              <div className="winprob-fill-defend" style={{ width: `${matchInsight.defendPct}%` }} />
+            </div>
+            <div className="winprob-labels">
+              <span>{matchInsight.battingTeam} {matchInsight.chasePct}%</span>
+              <span>{matchInsight.defendPct}% {matchInsight.bowlingTeam}</span>
+            </div>
+          </div>
+        )}
+
+        {matchInsight && matchInsight.mode === "projected" && (
+          <div className="insight-strip" aria-label="Projected innings score">
+            <div className="insight-head">
+              <span className="insight-tag">Projected Total</span>
+              <span>
+                {matchInsight.projected > 0
+                  ? `~${matchInsight.projected} runs · ${matchInsight.wicketsInHand} wkts in hand`
+                  : "Calculating after first ball..."}
+              </span>
+            </div>
+            <div className="winprob-track">
+              <div className="proj-fill" style={{ width: `${matchInsight.progressPct}%` }} />
+            </div>
+          </div>
+        )}
       </section>
+
 
       {/* DESKTOP: 2-Column Side-by-Side Pro Dashboard */}
       {isDesktop ? (

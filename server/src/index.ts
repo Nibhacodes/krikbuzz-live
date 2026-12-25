@@ -71,7 +71,7 @@ async function start() {
 
   server.listen(PORT, () => {
     console.log(`Server running on http://localhost:${PORT}`);
-    startDemoSimulator(2500);
+   startDemoSimulator(2950);
   });
 }
 

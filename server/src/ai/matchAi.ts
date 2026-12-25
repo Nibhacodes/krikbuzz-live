@@ -78,28 +78,79 @@ function buildVerifiedFacts(snapshot: MatchSnapshot, recentBalls: BallRow[]) {
 }
 
 // Deterministic fallback commentary (strictly grounded in ball data only!)
-function fallbackCommentary(ball: BallRow): string {
-  if (ball.is_wicket) {
-    return `WICKET! ${ball.bowler} removes ${ball.batsman} (${ball.wicket_type || "out"}) — huge breakthrough!`;
-  }
-  if (ball.extra_type === "wd") {
-    return `Wide ball from ${ball.bowler} to ${ball.batsman}, 1 extra added and the ball must be rebowled.`;
-  }
-  if (ball.extra_type === "nb") {
-    return `No-ball by ${ball.bowler}! Extra run conceded to ${ball.batsman}, free delivery coming up.`;
-  }
-  if (ball.runs === 6) {
-    return `MASSIVE SIX! ${ball.batsman} launches ${ball.bowler} cleanly over the ropes!`;
-  }
-  if (ball.runs === 4) {
-    return `FOUR! Crisp shot from ${ball.batsman} off ${ball.bowler} races away to the boundary.`;
-  }
-  if (ball.runs === 0) {
-    return `Dot ball! Tight line from ${ball.bowler} keeps ${ball.batsman} quiet.`;
-  }
-  return `${ball.batsman} nudges ${ball.bowler} for ${ball.runs} run${ball.runs > 1 ? "s" : ""} to keep the scoreboard ticking.`;
+function pickVariant(options: string[], seed: number): string {
+  return options[Math.abs(seed) % options.length];
 }
 
+function fallbackCommentary(ball: BallRow): string {
+  if (ball.is_wicket) {
+    return pickVariant(
+      [
+        `WICKET! ${ball.bowler} removes ${ball.batsman} (${ball.wicket_type || "out"}) — massive breakthrough!`,
+        `OUT! ${ball.batsman} has to walk back (${ball.wicket_type || "out"})! What a delivery by ${ball.bowler}!`,
+        `STRIKE! ${ball.bowler} gets ${ball.batsman} (${ball.wicket_type || "out"}) — the crowd erupts!`,
+      ],
+      ball.seq
+    );
+  }
+  if (ball.extra_type === "wd") {
+    return pickVariant(
+      [
+        `Wide from ${ball.bowler} to ${ball.batsman}, 1 extra added — ball to be rebowled.`,
+        `Strays down the leg side! Wide called against ${ball.bowler}, +1 to the total.`,
+      ],
+      ball.seq
+    );
+  }
+  if (ball.extra_type === "nb") {
+    return pickVariant(
+      [
+        `No-ball! ${ball.bowler} oversteps — extra run conceded to ${ball.batsman}.`,
+        `Front-foot no-ball by ${ball.bowler}! Bonus run added to the batting side.`,
+      ],
+      ball.seq
+    );
+  }
+  if (ball.runs === 6) {
+    return pickVariant(
+      [
+        `MASSIVE SIX! ${ball.batsman} launches ${ball.bowler} clean over the ropes!`,
+        `INTO THE STANDS! Huge maximum by ${ball.batsman} off ${ball.bowler}!`,
+        `BOOM! ${ball.batsman} deposits ${ball.bowler} miles over long-on for SIX!`,
+      ],
+      ball.seq
+    );
+  }
+  if (ball.runs === 4) {
+    return pickVariant(
+      [
+        `FOUR! Crisp shot from ${ball.batsman} off ${ball.bowler} races to the boundary.`,
+        `CLASSY! ${ball.batsman} threads the gap off ${ball.bowler} for a rattling FOUR.`,
+        `SMASHED! No chance for the fielder — ${ball.batsman} bags a boundary off ${ball.bowler}!`,
+      ],
+      ball.seq
+    );
+  }
+  if (ball.runs === 0) {
+    return pickVariant(
+      [
+        `Dot ball! Tight line from ${ball.bowler} keeps ${ball.batsman} quiet.`,
+        `No run. Solid length by ${ball.bowler}, defended back safely by ${ball.batsman}.`,
+        `Play and a miss! Sharp delivery from ${ball.bowler} beats ${ball.batsman}.`,
+      ],
+      ball.seq
+    );
+  }
+  return pickVariant(
+    [
+      `${ball.batsman} works ${ball.bowler} into the gap for ${ball.runs} run${ball.runs > 1 ? "s" : ""}.`,
+      `Smart strike rotation — ${ball.batsman} picks up ${ball.runs} off ${ball.bowler}.`,
+      `Good running between the wickets! ${ball.runs} run${ball.runs > 1 ? "s" : ""} added off ${ball.bowler}.`,
+      `${ball.batsman} tucks ${ball.bowler} away cleanly for ${ball.runs}.`,
+    ],
+    ball.seq
+  );
+}
 // M6(a): 1-line AI commentary per ball, NON-BLOCKING (runs in background!)
 export function generateBallCommentaryAsync(ball: BallRow, snapshot: MatchSnapshot) {
   void (async () => {
