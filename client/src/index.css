@@ -1952,3 +1952,8 @@ tr.row-active {
   font-weight: 500;
   margin-top: 1px;
 }
+.big-overs {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.025em;
+  margin-left: 10px;
+}

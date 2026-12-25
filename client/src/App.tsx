@@ -683,7 +683,7 @@ export default function App() {
   );
 
   const latestCycleBalls = balls.filter(
-    (b) => !scoreboard || b.cycle === scoreboard.cycle
+    (b) => !scoreboard || (b.cycle === scoreboard.cycle && b.innings === scoreboard.innings)
   );
   const lastSixChips = latestCycleBalls.slice(0, 6).reverse();
   const latestBall = latestCycleBalls[0] || null;
@@ -2029,7 +2029,7 @@ export default function App() {
               <span>{matchInsight.defendPct}% {matchInsight.bowlingTeam}</span>
             </div>
             <div className="insight-disclaimer">
-              Estimated probability from live match model (CRR, RRR &amp; wickets in hand) — not a guaranteed outcome.
+              Estimated probability: sigmoid((CRR − RRR) × 0.28 + (wkts in hand − 3) × 0.35) · live match stats, not a guaranteed outcome.
             </div>
           </div>
         )}
