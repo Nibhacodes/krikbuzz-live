@@ -1957,3 +1957,41 @@ tr.row-active {
   letter-spacing: 0.025em;
   margin-left: 10px;
 }
+/* Chat Edit / Delete Actions */
+.chat-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+}
+
+.chat-action-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: #64748b;
+  cursor: pointer;
+  transition: color 0.14s ease;
+}
+
+.chat-action-btn:hover:not(:disabled) {
+  color: #059669;
+}
+
+.chat-action-btn.danger:hover:not(:disabled) {
+  color: #dc2626;
+}
+
+.chat-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.chat-edit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 4px;
+}

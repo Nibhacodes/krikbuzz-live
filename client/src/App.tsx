@@ -321,7 +321,9 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [chatBusy, setChatBusy] = useState(false);
   const [chatAlert, setChatAlert] = useState<{ type: "warn" | "error"; text: string } | null>(null);
-
+  const [editingChatId, setEditingChatId] = useState<number | null>(null);
+  const [editingChatText, setEditingChatText] = useState("");
+  const [chatActionBusyId, setChatActionBusyId] = useState<number | null>(null);
   // Ask AI + Voice state
   const [askInput, setAskInput] = useState("");
   const [askBusy, setAskBusy] = useState(false);
@@ -613,6 +615,13 @@ export default function App() {
           } else if (msg.type === "leaderboard" && Array.isArray(msg.leaderboard)) {
             setLeaderboard(msg.leaderboard);
             void refreshMyPredictions();
+          } else if (msg.type === "chat_updated" && msg.message) {
+            const updated = msg.message as ChatMessage;
+            setChatMessages((prev) =>
+              prev.map((m) => (m.id === updated.id ? updated : m))
+            );
+          } else if (msg.type === "chat_deleted" && typeof msg.messageId === "number") {
+            setChatMessages((prev) => prev.filter((m) => m.id !== msg.messageId));
           } else if (msg.type === "chat" && msg.message) {
             setChatMessages((prev) => {
               if (prev.some((m) => m.id === msg.message.id)) return prev;
@@ -1547,6 +1556,66 @@ export default function App() {
     );
   };
 
+  async function handleChatEditSave(messageId: number) {
+    const text = editingChatText.trim();
+    if (!text) return;
+    setChatActionBusyId(messageId);
+    setChatAlert(null);
+    try {
+      const res = await apiFetch<{ message: ChatMessage }>(
+        `/api/matches/${MATCH_ID}/chat/${messageId}`,
+        {
+          method: "PATCH",
+          body: JSON.stringify({ text }),
+        }
+      );
+      setChatMessages((prev) => prev.map((m) => (m.id === messageId ? res.message : m)));
+      setEditingChatId(null);
+      setEditingChatText("");
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 422) {
+        setChatAlert({
+          type: "error",
+          text: `Edited message blocked by AI Moderation (HTTP 422): ${err.message}`,
+        });
+      } else if (err instanceof ApiError && err.status === 429) {
+        setChatAlert({
+          type: "warn",
+          text: "Rate limit reached (5 messages / 10 sec). Please wait a few seconds.",
+        });
+      } else {
+        setChatAlert({
+          type: "error",
+          text: err instanceof Error ? err.message : "Failed to update message",
+        });
+      }
+    } finally {
+      setChatActionBusyId(null);
+    }
+  }
+
+  async function handleChatDelete(messageId: number) {
+    setChatActionBusyId(messageId);
+    setChatAlert(null);
+    try {
+      await apiFetch(`/api/matches/${MATCH_ID}/chat/${messageId}`, {
+        method: "DELETE",
+      });
+      setChatMessages((prev) => prev.filter((m) => m.id !== messageId));
+      if (editingChatId === messageId) {
+        setEditingChatId(null);
+        setEditingChatText("");
+      }
+    } catch (err) {
+      setChatAlert({
+        type: "error",
+        text: err instanceof Error ? err.message : "Failed to delete message",
+      });
+    } finally {
+      setChatActionBusyId(null);
+    }
+  }
+
   const renderChat = () => (
     <section className="card" aria-label="Fan chat">
       <div className="card-title">
@@ -1581,6 +1650,10 @@ export default function App() {
         ) : (
           chatMessages.map((msg) => {
             const isOwn = user?.id === msg.user_id;
+            const canManage = Boolean(user && (isOwn || user.role === "admin"));
+            const isEditing = editingChatId === msg.id;
+            const isBusy = chatActionBusyId === msg.id;
+
             return (
               <div key={msg.id} className={`chat-msg ${isOwn ? "own" : "other"}`}>
                 <div className="chat-meta">
@@ -1589,7 +1662,76 @@ export default function App() {
                   </span>
                   <span className="chat-time">{formatChatTime(msg.created_at)}</span>
                 </div>
-                <div>{msg.text}</div>
+
+                {isEditing ? (
+                  <div className="chat-edit-row">
+                    <input
+                      type="text"
+                      className="text-input"
+                      style={{ padding: "7px 10px", fontSize: "0.82rem" }}
+                      value={editingChatText}
+                      onChange={(e) => setEditingChatText(e.target.value)}
+                      maxLength={400}
+                      aria-label="Edit chat message"
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          void handleChatEditSave(msg.id);
+                        } else if (e.key === "Escape") {
+                          setEditingChatId(null);
+                          setEditingChatText("");
+                        }
+                      }}
+                    />
+                    <div className="chat-actions" style={{ marginTop: 0 }}>
+                      <button
+                        type="button"
+                        className="chat-action-btn"
+                        disabled={isBusy}
+                        onClick={() => void handleChatEditSave(msg.id)}
+                      >
+                        {isBusy ? "Saving..." : "Save"}
+                      </button>
+                      <button
+                        type="button"
+                        className="chat-action-btn"
+                        onClick={() => {
+                          setEditingChatId(null);
+                          setEditingChatText("");
+                        }}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    <div>{msg.text}</div>
+                    {canManage && (
+                      <div className="chat-actions">
+                        <button
+                          type="button"
+                          className="chat-action-btn"
+                          disabled={isBusy}
+                          onClick={() => {
+                            setEditingChatId(msg.id);
+                            setEditingChatText(msg.text);
+                          }}
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          className="chat-action-btn danger"
+                          disabled={isBusy}
+                          onClick={() => void handleChatDelete(msg.id)}
+                        >
+                          {isBusy ? "Deleting..." : "Delete"}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
               </div>
             );
           })
@@ -1614,7 +1756,6 @@ export default function App() {
       </form>
     </section>
   );
-
   const renderAsk = () => (
     <section className="card" aria-label="Ask the match AI">
       <div className="card-title">

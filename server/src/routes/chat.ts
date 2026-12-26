@@ -120,5 +120,121 @@ router.post("/:id/chat", requireAuth, async (req: AuthRequest, res: Response) =>
     res.status(500).json({ error: "Internal server error" });
   }
 });
+// PATCH /api/matches/:id/chat/:messageId (owner or admin, re-runs rate limit & AI moderation!)
+router.patch("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: Response) => {
+  const matchId = req.params.id;
+  const messageId = Number(req.params.messageId);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    res.status(400).json({ error: "Invalid message id" });
+    return;
+  }
+
+  const parsed = chatSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: parsed.error.issues[0]?.message || "Invalid message" });
+    return;
+  }
+
+  const user = req.user!;
+  const text = parsed.data.text;
+
+  try {
+    const existingRes = await pool.query(
+      `SELECT id, user_id FROM chat_messages WHERE id = $1 AND match_id = $2`,
+      [messageId, matchId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      res.status(404).json({ error: "Message not found" });
+      return;
+    }
+
+    if (existing.user_id !== user.id && user.role !== "admin") {
+      res.status(403).json({ error: "Forbidden: you can only edit your own messages" });
+      return;
+    }
+
+    if (isRateLimited(user.id)) {
+      res.status(429).json({ error: "Too many messages. Limit is 5 messages per 10 seconds." });
+      return;
+    }
+
+    // SECURITY: Re-run AI moderation so edited text cannot bypass moderation!
+    const moderation = await moderateChatMessage(text);
+    if (moderation.abusive) {
+      res.status(422).json({
+        error: "Edited message blocked by moderation",
+        reason: moderation.reason,
+        source: moderation.source,
+      });
+      return;
+    }
+
+    const updateRes = await pool.query(
+      `UPDATE chat_messages
+       SET text = $1
+       WHERE id = $2 AND match_id = $3
+       RETURNING id, match_id, user_id, user_name, text, created_at`,
+      [text, messageId, matchId]
+    );
+    const message = updateRes.rows[0];
+
+    broadcastToMatch(matchId, {
+      type: "chat_updated",
+      matchId,
+      message,
+    });
+
+    res.status(200).json({ message });
+  } catch (err) {
+    console.error("PATCH /chat error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
+// DELETE /api/matches/:id/chat/:messageId (owner or admin)
+router.delete("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: Response) => {
+  const matchId = req.params.id;
+  const messageId = Number(req.params.messageId);
+  if (!Number.isInteger(messageId) || messageId <= 0) {
+    res.status(400).json({ error: "Invalid message id" });
+    return;
+  }
+
+  const user = req.user!;
+
+  try {
+    const existingRes = await pool.query(
+      `SELECT id, user_id FROM chat_messages WHERE id = $1 AND match_id = $2`,
+      [messageId, matchId]
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      res.status(404).json({ error: "Message not found" });
+      return;
+    }
+
+    if (existing.user_id !== user.id && user.role !== "admin") {
+      res.status(403).json({ error: "Forbidden: you can only delete your own messages" });
+      return;
+    }
+
+    await pool.query(`DELETE FROM chat_messages WHERE id = $1 AND match_id = $2`, [
+      messageId,
+      matchId,
+    ]);
+
+    broadcastToMatch(matchId, {
+      type: "chat_deleted",
+      matchId,
+      messageId,
+    });
+
+    res.status(200).json({ deleted: true, messageId });
+  } catch (err) {
+    console.error("DELETE /chat error:", err);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
 
 export default router;
