@@ -8,12 +8,17 @@ import { broadcastToMatch } from "../ws/hub.js";
 const router = Router();
 
 const chatSchema = z.object({
-  text: z.string().trim().min(1, "Message cannot be empty").max(400, "Message too long (max 400 chars)"),
+  text: z
+    .string()
+    .trim()
+    .min(1, "Message cannot be empty")
+    .max(400, "Message too long (max 400 chars)"),
 });
 
 // Sliding-window rate limiter: max 5 messages per 10 seconds per user
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10_000;
+const EDIT_DELETE_WINDOW_MS = 2 * 60 * 1000; // 2 minutes for fans
 const userTimestamps = new Map<number, number[]>();
 
 function isRateLimited(userId: number): boolean {
@@ -120,7 +125,8 @@ router.post("/:id/chat", requireAuth, async (req: AuthRequest, res: Response) =>
     res.status(500).json({ error: "Internal server error" });
   }
 });
-// PATCH /api/matches/:id/chat/:messageId (owner or admin, re-runs rate limit & AI moderation!)
+
+// PATCH /api/matches/:id/chat/:messageId (owner within 2m or admin, re-runs rate limit & AI moderation!)
 router.patch("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: Response) => {
   const matchId = req.params.id;
   const messageId = Number(req.params.messageId);
@@ -140,7 +146,7 @@ router.patch("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: 
 
   try {
     const existingRes = await pool.query(
-      `SELECT id, user_id FROM chat_messages WHERE id = $1 AND match_id = $2`,
+      `SELECT id, user_id, created_at FROM chat_messages WHERE id = $1 AND match_id = $2`,
       [messageId, matchId]
     );
     const existing = existingRes.rows[0];
@@ -151,6 +157,14 @@ router.patch("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: 
 
     if (existing.user_id !== user.id && user.role !== "admin") {
       res.status(403).json({ error: "Forbidden: you can only edit your own messages" });
+      return;
+    }
+
+    if (
+      user.role !== "admin" &&
+      Date.now() - new Date(existing.created_at).getTime() > EDIT_DELETE_WINDOW_MS
+    ) {
+      res.status(403).json({ error: "Edit window expired (2-minute limit)" });
       return;
     }
 
@@ -192,7 +206,7 @@ router.patch("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: 
   }
 });
 
-// DELETE /api/matches/:id/chat/:messageId (owner or admin)
+// DELETE /api/matches/:id/chat/:messageId (owner within 2m or admin)
 router.delete("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res: Response) => {
   const matchId = req.params.id;
   const messageId = Number(req.params.messageId);
@@ -205,7 +219,7 @@ router.delete("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res:
 
   try {
     const existingRes = await pool.query(
-      `SELECT id, user_id FROM chat_messages WHERE id = $1 AND match_id = $2`,
+      `SELECT id, user_id, created_at FROM chat_messages WHERE id = $1 AND match_id = $2`,
       [messageId, matchId]
     );
     const existing = existingRes.rows[0];
@@ -216,6 +230,14 @@ router.delete("/:id/chat/:messageId", requireAuth, async (req: AuthRequest, res:
 
     if (existing.user_id !== user.id && user.role !== "admin") {
       res.status(403).json({ error: "Forbidden: you can only delete your own messages" });
+      return;
+    }
+
+    if (
+      user.role !== "admin" &&
+      Date.now() - new Date(existing.created_at).getTime() > EDIT_DELETE_WINDOW_MS
+    ) {
+      res.status(403).json({ error: "Delete window expired (2-minute limit)" });
       return;
     }
 

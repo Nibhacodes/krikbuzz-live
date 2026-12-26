@@ -324,6 +324,13 @@ export default function App() {
   const [editingChatId, setEditingChatId] = useState<number | null>(null);
   const [editingChatText, setEditingChatText] = useState("");
   const [chatActionBusyId, setChatActionBusyId] = useState<number | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const CHAT_EDIT_WINDOW_MS = 2 * 60 * 1000;
+
+  useEffect(() => {
+    const timer = window.setInterval(() => setNowMs(Date.now()), 5000);
+    return () => window.clearInterval(timer);
+  }, []);
   // Ask AI + Voice state
   const [askInput, setAskInput] = useState("");
   const [askBusy, setAskBusy] = useState(false);
@@ -1650,7 +1657,12 @@ export default function App() {
         ) : (
           chatMessages.map((msg) => {
             const isOwn = user?.id === msg.user_id;
-            const canManage = Boolean(user && (isOwn || user.role === "admin"));
+            const isAdmin = user?.role === "admin";
+            const msgAgeMs = nowMs - new Date(msg.created_at).getTime();
+            const remainingSec = Math.max(0, Math.ceil((CHAT_EDIT_WINDOW_MS - msgAgeMs) / 1000));
+            const canManage = Boolean(user && (isAdmin || (isOwn && remainingSec > 0)));
+            const timeLeftLabel =
+              remainingSec >= 60 ? `${Math.ceil(remainingSec / 60)}m left` : `${remainingSec}s left`;
             const isEditing = editingChatId === msg.id;
             const isBusy = chatActionBusyId === msg.id;
 
@@ -1728,6 +1740,11 @@ export default function App() {
                         >
                           {isBusy ? "Deleting..." : "Delete"}
                         </button>
+                        {!isAdmin && (
+                          <span className="chat-time" style={{ marginLeft: 2 }}>
+                            · {timeLeftLabel}
+                          </span>
+                        )}
                       </div>
                     )}
                   </>
