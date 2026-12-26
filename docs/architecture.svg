@@ -1,0 +1,205 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 740" width="1200" height="740" font-family="Inter, Segoe UI, system-ui, -apple-system, sans-serif">
+  <defs>
+    <pattern id="grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <path d="M 24 0 L 0 0 0 24" fill="none" stroke="#e2e8f0" stroke-width="0.6"/>
+    </pattern>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="118%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.08"/>
+    </filter>
+    <marker id="arrowDark" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowGreenStart" markerWidth="10" markerHeight="10" refX="1" refY="3" orient="auto">
+      <path d="M9,0 L9,6 L0,3 z" fill="#059669"/>
+    </marker>
+    <marker id="arrowPurple" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#7c3aed"/>
+    </marker>
+    <marker id="arrowMuted" markerWidth="10" markerHeight="10" refX="8" refY="3" orient="auto">
+      <path d="M0,0 L0,6 L9,3 z" fill="#64748b"/>
+    </marker>
+  </defs>
+
+  <!-- Canvas Background -->
+  <rect width="1200" height="740" fill="#f8fafc"/>
+  <rect width="1200" height="740" fill="url(#grid)" opacity="0.65"/>
+
+  <!-- Header -->
+  <text x="50" y="42" font-size="24" font-weight="800" fill="#0f172a">Krikbuzz Live — System Architecture</text>
+  <text x="50" y="64" font-size="13" font-weight="500" fill="#64748b">Single-Origin Real-Time AI Cricket Match Centre · Build Tier · Live on Render &amp; Neon (Singapore)</text>
+  <rect x="978" y="26" width="172" height="32" rx="16" fill="#ecfdf5" stroke="#6ee7b7" stroke-width="1.2"/>
+  <circle cx="998" cy="42" r="4.5" fill="#059669"/>
+  <text x="1010" y="46.5" font-size="11.5" font-weight="700" fill="#047857">50 WS Clients · 134 ms</text>
+
+  <!-- ROW 1: External Monitor -->
+  <g filter="url(#shadow)">
+    <rect x="70" y="102" width="230" height="82" rx="14" fill="#fffbeb" stroke="#fcd34d" stroke-width="1.8"/>
+    <text x="185" y="132" text-anchor="middle" font-size="14" font-weight="800" fill="#92400e">UptimeRobot</text>
+    <text x="185" y="152" text-anchor="middle" font-size="11.5" fill="#b45309">External Keep-Alive Monitor</text>
+    <text x="185" y="169" text-anchor="middle" font-size="10.5" fill="#a16207">Pings every 5 min (24×7 awake)</text>
+  </g>
+
+  <!-- ROW 1: React Client -->
+  <g filter="url(#shadow)">
+    <rect x="360" y="92" width="790" height="96" rx="16" fill="#eff6ff" stroke="#60a5fa" stroke-width="1.8"/>
+    <text x="386" y="120" font-size="14.5" font-weight="800" fill="#1e3a8a">React + TypeScript + Vite PWA Client (client/dist)</text>
+    <text x="1126" y="120" text-anchor="end" font-size="11" font-weight="700" fill="#2563eb">Mobile &amp; Desktop Browser</text>
+
+    <rect x="386" y="134" width="235" height="38" rx="9" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="503" y="157" text-anchor="middle" font-size="11" font-weight="600" fill="#1e40af">Scoreboard · Win Prob · Analytics</text>
+
+    <rect x="635" y="134" width="245" height="38" rx="9" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="757" y="157" text-anchor="middle" font-size="11" font-weight="600" fill="#1e40af">Commentary · Predict · Chat · Ask AI</text>
+
+    <rect x="894" y="134" width="232" height="38" rx="9" fill="#ffffff" stroke="#bfdbfe"/>
+    <text x="1010" y="157" text-anchor="middle" font-size="11" font-weight="600" fill="#1e40af">SW v2 Offline · Alerts · Voice Mic</text>
+  </g>
+
+  <!-- ROW 2: Single-Origin Backend Container -->
+  <rect x="50" y="246" width="1100" height="252" rx="18" fill="#ffffff" fill-opacity="0.72" stroke="#059669" stroke-width="2" stroke-dasharray="7 5"/>
+  <rect x="74" y="233" width="490" height="24" rx="12" fill="#059669"/>
+  <text x="319" y="249" text-anchor="middle" font-size="11" font-weight="800" fill="#ffffff" letter-spacing="0.4">SINGLE-ORIGIN SERVER · NODE.JS + EXPRESS + NATIVE ws · RENDER (SG)</text>
+
+  <!-- Card 1: REST API -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="286" width="240" height="148" rx="13" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5"/>
+    <rect x="80" y="286" width="240" height="32" rx="13" fill="#0f172a"/>
+    <rect x="80" y="304" width="240" height="14" fill="#0f172a"/>
+    <text x="200" y="307" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">REST API Layer</text>
+    <text x="96" y="338" font-size="11" fill="#334155">• /api/health  (status: ok)</text>
+    <text x="96" y="356" font-size="11" fill="#334155">• /api/auth/*  (JWT + bcrypt)</text>
+    <text x="96" y="374" font-size="11" fill="#334155">• /matches &amp; /balls?since=</text>
+    <text x="96" y="392" font-size="11" fill="#334155">• /predictions &amp; /leaderboard</text>
+    <text x="96" y="410" font-size="11" fill="#334155">• /chat (5/10s · 429 &amp; 422)</text>
+    <text x="96" y="426" font-size="11" fill="#334155">• /ask · /simulate (admin 403)</text>
+  </g>
+
+  <!-- Card 2: Ball Simulator -->
+  <g filter="url(#shadow)">
+    <rect x="346" y="286" width="240" height="148" rx="13" fill="#ffffff" stroke="#6ee7b7" stroke-width="1.6"/>
+    <rect x="346" y="286" width="240" height="32" rx="13" fill="#047857"/>
+    <rect x="346" y="304" width="240" height="14" fill="#047857"/>
+    <text x="466" y="307" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">Demo Ball Simulator</text>
+    <text x="362" y="339" font-size="11" fill="#334155">• demo match · 2.95s loop</text>
+    <text x="362" y="358" font-size="11" fill="#334155">• Per-match Promise Lock</text>
+    <text x="362" y="377" font-size="11" fill="#334155">• Legal overs, CRR, maidens</text>
+    <text x="362" y="396" font-size="11" fill="#334155">• Cycle++ &amp; auto DB pruning</text>
+    <text x="362" y="415" font-size="11" fill="#047857" font-weight="600">• Hooks: onBall, onOver, onInn</text>
+  </g>
+
+  <!-- Card 3: Native WS Hub -->
+  <g filter="url(#shadow)">
+    <rect x="612" y="286" width="240" height="148" rx="13" fill="#ffffff" stroke="#34d399" stroke-width="1.8"/>
+    <rect x="612" y="286" width="240" height="32" rx="13" fill="#059669"/>
+    <rect x="612" y="304" width="240" height="14" fill="#059669"/>
+    <text x="732" y="307" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">Native ws Room Hub</text>
+    <text x="628" y="339" font-size="11" fill="#334155">• /ws?matchId=demo&amp;since=</text>
+    <text x="628" y="358" font-size="11" fill="#334155">• Hot Snapshot RAM Cache</text>
+    <text x="628" y="377" font-size="11" fill="#334155">• 100-Ball RAM Ring Buffer</text>
+    <text x="628" y="396" font-size="11" fill="#334155">• Buffer-and-Flush Replay</text>
+    <text x="628" y="415" font-size="11" fill="#047857" font-weight="600">• Serialize ONCE · 30s ping</text>
+  </g>
+
+  <!-- Card 4: AI Orchestrator -->
+  <g filter="url(#shadow)">
+    <rect x="878" y="286" width="240" height="148" rx="13" fill="#ffffff" stroke="#c4b5fd" stroke-width="1.6"/>
+    <rect x="878" y="286" width="240" height="32" rx="13" fill="#6d28d9"/>
+    <rect x="878" y="304" width="240" height="14" fill="#6d28d9"/>
+    <text x="998" y="307" text-anchor="middle" font-size="12.5" font-weight="700" fill="#ffffff">AI Orchestrator</text>
+    <text x="894" y="339" font-size="11" fill="#334155">• Async 1-line commentary</text>
+    <text x="894" y="358" font-size="11" fill="#334155">• buildVerifiedFacts() JSON</text>
+    <text x="894" y="377" font-size="11" fill="#334155">• temp: 0 + strict refusal</text>
+    <text x="894" y="396" font-size="11" fill="#334155">• G2 3-highlight summary</text>
+    <text x="894" y="415" font-size="11" fill="#6d28d9" font-weight="600">• 2-layer chat moderation</text>
+  </g>
+
+  <!-- ROW 3: PostgreSQL -->
+  <g filter="url(#shadow)">
+    <rect x="80" y="556" width="506" height="110" rx="15" fill="#eef2ff" stroke="#818cf8" stroke-width="1.8"/>
+    <text x="333" y="583" text-anchor="middle" font-size="14" font-weight="800" fill="#312e81">PostgreSQL — Neon Serverless (Singapore)</text>
+    <text x="333" y="606" text-anchor="middle" font-size="11.5" font-weight="600" fill="#3730a3">users (role CHECK)  ·  matches (cycle)  ·  balls UNIQUE(match_id, seq)</text>
+    <text x="333" y="627" text-anchor="middle" font-size="11.5" font-weight="600" fill="#3730a3">predictions UNIQUE(user, match, cycle, inn, over)  ·  chat_messages</text>
+    <text x="333" y="649" text-anchor="middle" font-size="10.5" fill="#4f46e5">Pool max: 15 · Auto DDL on startup · Latest 2 demo cycles retained</text>
+  </g>
+
+  <!-- ROW 3: Redis (100k Scale Roadmap) -->
+  <g>
+    <rect x="614" y="556" width="234" height="110" rx="15" fill="#f1f5f9" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="6 4"/>
+    <text x="731" y="583" text-anchor="middle" font-size="13" font-weight="800" fill="#475569">Redis (100k Roadmap)</text>
+    <text x="731" y="606" text-anchor="middle" font-size="10.8" fill="#64748b">• Pub/Sub across WS nodes</text>
+    <text x="731" y="625" text-anchor="middle" font-size="10.8" fill="#64748b">• Shared 5/10s rate limiter</text>
+    <text x="731" y="644" text-anchor="middle" font-size="10.8" fill="#64748b">• Single simulator leader lock</text>
+  </g>
+
+  <!-- ROW 3: Gemini LLM -->
+  <g filter="url(#shadow)">
+    <rect x="878" y="556" width="272" height="110" rx="15" fill="#f5f3ff" stroke="#a78bfa" stroke-width="1.8"/>
+    <text x="1014" y="583" text-anchor="middle" font-size="14" font-weight="800" fill="#4c1d95">Gemini Flash Lite (LLM)</text>
+    <text x="1014" y="606" text-anchor="middle" font-size="11.2" font-weight="600" fill="#5b21b6">OpenAI-Compatible Adapter</text>
+    <text x="1014" y="626" text-anchor="middle" font-size="10.8" fill="#6d28d9">20s cooldown on HTTP 429</text>
+    <text x="1014" y="645" text-anchor="middle" font-size="10.8" fill="#6d28d9">Grounded fallback templates</text>
+  </g>
+
+  <!-- ARROWS: Top -> Backend -->
+  <line x1="185" y1="184" x2="185" y2="282" stroke="#b45309" stroke-width="2" marker-end="url(#arrowDark)"/>
+  <rect x="102" y="203" width="166" height="20" rx="6" fill="#fef3c7"/>
+  <text x="185" y="217" text-anchor="middle" font-size="10.5" font-weight="700" fill="#92400e">GET /api/health (5m)</text>
+
+  <line x1="470" y1="188" x2="250" y2="282" stroke="#334155" stroke-width="2" marker-end="url(#arrowDark)"/>
+  <rect x="330" y="204" width="150" height="20" rx="6" fill="#e2e8f0"/>
+  <text x="405" y="218" text-anchor="middle" font-size="10.5" font-weight="700" fill="#1e293b">HTTPS /api/* (JWT)</text>
+
+  <line x1="732" y1="194" x2="732" y2="280" stroke="#059669" stroke-width="2.4" marker-start="url(#arrowGreenStart)" marker-end="url(#arrowGreen)"/>
+  <rect x="618" y="203" width="228" height="20" rx="6" fill="#d1fae5"/>
+  <text x="732" y="217" text-anchor="middle" font-size="10.5" font-weight="700" fill="#065f46">WSS /ws?matchId=demo&amp;since=&lt;seq&gt;</text>
+
+  <!-- ARROWS: Internal Backend -->
+  <!-- Simulator -> WS Hub -->
+  <line x1="586" y1="360" x2="609" y2="360" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowGreen)"/>
+
+  <!-- Simulator -> AI (async dashed below cards) -->
+  <path d="M 466 434 L 466 458 L 966 458 L 966 437" fill="none" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrowPurple)"/>
+  <rect x="646" y="447" width="212" height="18" rx="6" fill="#f5f3ff"/>
+  <text x="752" y="460" text-anchor="middle" font-size="9.8" font-weight="700" fill="#6d28d9">async commentary &amp; G2 summary</text>
+
+  <!-- REST API -> AI (ask & moderation) -->
+  <path d="M 248 434 L 248 480 L 1030 480 L 1030 437" fill="none" stroke="#7c3aed" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrowPurple)"/>
+  <rect x="546" y="470" width="214" height="18" rx="6" fill="#f5f3ff"/>
+  <text x="653" y="483" text-anchor="middle" font-size="9.8" font-weight="700" fill="#6d28d9">/ask Q&amp;A · chat moderation (422)</text>
+
+  <!-- ARROWS: Backend -> Data / LLM / Redis -->
+  <line x1="185" y1="434" x2="185" y2="552" stroke="#334155" stroke-width="2" marker-end="url(#arrowDark)"/>
+  <rect x="115" y="516" width="140" height="19" rx="6" fill="#e0e7ff"/>
+  <text x="185" y="529" text-anchor="middle" font-size="9.8" font-weight="700" fill="#3730a3">SQL read/write</text>
+
+  <line x1="418" y1="434" x2="418" y2="552" stroke="#059669" stroke-width="2" marker-end="url(#arrowGreen)"/>
+  <rect x="342" y="516" width="152" height="19" rx="6" fill="#d1fae5"/>
+  <text x="418" y="529" text-anchor="middle" font-size="9.8" font-weight="700" fill="#065f46">Insert ball (seq+1)</text>
+
+  <line x1="650" y1="434" x2="545" y2="552" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrowMuted)"/>
+  <text x="615" y="525" font-size="9.2" font-weight="600" fill="#475569">old since</text>
+
+  <line x1="732" y1="434" x2="732" y2="552" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrowMuted)"/>
+  <text x="742" y="525" font-size="9.2" font-weight="600" fill="#64748b">future scale</text>
+
+  <line x1="1008" y1="434" x2="1008" y2="552" stroke="#7c3aed" stroke-width="2" marker-end="url(#arrowPurple)"/>
+  <rect x="938" y="516" width="140" height="19" rx="6" fill="#f5f3ff"/>
+  <text x="1008" y="529" text-anchor="middle" font-size="9.8" font-weight="700" fill="#6d28d9">HTTPS JSON API</text>
+
+  <!-- Legend Footer -->
+  <rect x="50" y="688" width="1100" height="36" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+  <line x1="80" y1="706" x2="122" y2="706" stroke="#059669" stroke-width="2.4" marker-end="url(#arrowGreen)"/>
+  <text x="132" y="710" font-size="11" font-weight="600" fill="#334155">Realtime / Sync Flow</text>
+
+  <line x1="290" y1="706" x2="332" y2="706" stroke="#7c3aed" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#arrowPurple)"/>
+  <text x="342" y="710" font-size="11" font-weight="600" fill="#334155">Async / Non-Blocking AI</text>
+
+  <line x1="518" y1="706" x2="560" y2="706" stroke="#64748b" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#arrowMuted)"/>
+  <text x="570" y="710" font-size="11" font-weight="600" fill="#334155">Fallback / Future Scale</text>
+
+  <rect x="738" y="698" width="24" height="15" rx="4" fill="#f1f5f9" stroke="#94a3b8" stroke-dasharray="4 2"/>
+  <text x="772" y="710" font-size="11" font-weight="600" fill="#334155">Planned (G1 · Not Deployed in Build Tier)</text>
+</svg>
